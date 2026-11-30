@@ -1,0 +1,11 @@
+spring:
+  flyway:
+    clean-disabled: false
+  ai:
+    ollama:
+      base-url: http://localhost:11434
+scenemind:
+  demo:
+    enabled: false
+  mcp:
+    server-jar: ${MCP_SERVER_JAR:../mcp-server/target/scenemind-mcp-server-0.1.0.jar}

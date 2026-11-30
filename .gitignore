@@ -1,0 +1,9 @@
+node_modules/
+target/
+dist/
+.env
+*.log
+.idea/
+.DS_Store
+*.iml
+frontend/public/favicon.ico
