@@ -1,0 +1,98 @@
+# SceneMind AI — Backend
+
+MCP-powered agentic AI platform for interactive 3D scene generation, spatial
+reasoning, and real-time editing. This worktree holds the Java backend, the
+MCP server, infrastructure, and docs. (The Angular frontend lives in a
+separate worktree and is owned by another worker.)
+
+**Stack:** Java 21 · Spring Boot 3.4.5 · Spring AI 1.0.0 · PostgreSQL 16
+(JSONB) · Redis 7 · Flyway 11.16.0 · Ollama (host) · MCP over stdio.
+
+## Quick start — Sai's Mac (Docker Compose)
+
+Prerequisites: Docker Desktop, Ollama on the host.
+
+```bash
+# 1. Ollama on the host (NOT in Compose — Apple Silicon acceleration)
+ollama serve
+ollama pull qwen2.5:7b        # provisional model choice; see "Ollama" below
+
+# 2. Build the MCP server jar (Compose mounts it into the backend container)
+cd mcp-server && ./mvnw package -DskipTests && cd ..
+
+# 3. Start everything
+cp .env.example .env          # adjust JWT_SECRET at least
+docker compose -f infrastructure/docker-compose.yml up --build
+```
+
+- Backend: http://localhost:8080 — health: `GET /api/v1/health`
+- Frontend: http://localhost:4200
+- Postgres: localhost:5432, Redis: localhost:6379
+
+**Demo account** (seeded automatically on first backend start):
+`demo@scenemind.local` / `DemoPass123!` — opens the "Demo Studio" project
+with the "Studio Scene" (a small studio room built from 7 procedural
+primitives). Disable seeding with `DEMO_SEED_ENABLED=false`.
+
+## Local development (no Docker)
+
+Prerequisites: Java 21, Maven (wrapper included), PostgreSQL 16 + Redis 7
+running locally.
+
+```bash
+# Backend
+cd backend && ./mvnw test            # full test suite (real local Postgres)
+./mvnw spring-boot:run               # http://localhost:8080
+
+# MCP server (build the jar the backend's /api/v1/mcp/tools needs)
+cd mcp-server && ./mvnw package -DskipTests
+```
+
+Config is env-driven with dev defaults (`backend/src/main/resources/application.yml`):
+`SPRING_DATASOURCE_URL` (default `jdbc:postgresql://[::1]:5432/scenemind?sslmode=disable`),
+`SPRING_DATASOURCE_USERNAME/PASSWORD` (default `scenemind`/`scenemind`),
+`SPRING_REDIS_HOST` (default `::1`), `JWT_SECRET`, `OLLAMA_BASE_URL`
+(default `http://localhost:11434`), `OLLAMA_MODEL` (default `qwen2.5:7b`),
+`MCP_SERVER_JAR`, `DEMO_SEED_ENABLED`. See `.env.example` for all vars.
+
+## API (Day 1)
+
+- Auth: `POST /api/v1/auth/register`, `POST /api/v1/auth/login` (BCrypt + JWT, 8h TTL), `GET /api/v1/auth/me`
+- Projects: `GET/POST /api/v1/projects`, `GET/PUT/DELETE /api/v1/projects/{id}` (owner only)
+- Scenes: `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}` — PUT takes the full scene document; revision starts at 0, +1 per save, stale revision → 409, invalid document → 400
+- Assets: `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only; no file upload yet)
+- Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable
+- MCP: `GET /api/v1/mcp/tools` — lists tools from the real MCP server (`ping`, `scene.validate`)
+- Health: `GET /api/v1/health` (`{status, postgres, redis, flyway, ollama}`), `GET /actuator/health`
+- WebSocket: STOMP `/ws`, JWT required on CONNECT (`Authorization: Bearer <token>`)
+
+Errors use the `ApiError` envelope: `{timestamp, status, error, message, path}`.
+Scene contract: `shared-contracts/scene-schema.json`, documented in
+`docs/scene-schema.md`; architecture in `docs/architecture.md`.
+
+## Ollama — current status: BLOCKED in the build VM (documented, not hidden)
+
+- **Evidence (2026-11-30):** no `ollama` binary in the VM; `curl` to
+  `localhost:11434` returns exit code 7 (connection refused, nothing
+  listening on port 11434). No model was downloaded and none was attempted.
+- The backend implements the Ollama chat client (Spring AI
+  `OllamaChatModel`, base URL from `OLLAMA_BASE_URL`) so it **fails soft**:
+  chat returns a clear 503, health reports `ollama: DOWN` with the reason,
+  and everything else works. This is verified by tests
+  (`OllamaFailSoftTest`, `HealthEndpointTest`).
+- **Model choice (provisional): `qwen2.5:7b`** — lightweight, good tool
+  selection. Provisional until a tool-call round-trip is verified on Sai's
+  Mac with Ollama installed (`ollama serve` + `ollama pull qwen2.5:7b`).
+- **To verify on the Mac:** start Ollama, then `GET /api/v1/health`
+  should show `ollama: UP`, and `POST /api/v1/agent/chat` should return a
+  real reply instead of 503.
+
+## Known issues / not yet verified
+
+- `docker compose up` was **not** run here — Docker is blocked in the build
+  VM (`setns: operation not permitted`). The compose file was validated by
+  YAML parsing only; the live run happens on Sai's Mac.
+- Ollama connectivity/model (see above) — unverified until the Mac run.
+- Agent runs / tool calls: tables exist via Flyway V1; no endpoints yet
+  (planned for the next phase). Assets have no file upload yet.
+- WebSocket: connection handshake with JWT auth only; no business events yet.
