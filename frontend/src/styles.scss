@@ -1,0 +1,108 @@
+@use '@angular/material' as mat;
+
+@include mat.core();
+
+$dark-theme: mat.define-theme(
+  (
+    color: (
+      theme-type: dark,
+      primary: mat.$azure-palette,
+      tertiary: mat.$blue-palette,
+    ),
+    typography: (
+      plain-family: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif',
+    ),
+    density: (
+      scale: -1,
+    ),
+  )
+);
+
+:root {
+  @include mat.all-component-themes($dark-theme);
+
+  /* SceneMind editor palette: charcoal surfaces, restrained blue accent. */
+  --sm-bg: #14161a;
+  --sm-surface: #1a1d21;
+  --sm-surface-2: #20242a;
+  --sm-surface-3: #262b32;
+  --sm-border: #2e343d;
+  --sm-border-strong: #3a414c;
+  --sm-text: #e6e8eb;
+  --sm-text-muted: #9aa3af;
+  --sm-text-faint: #6b7280;
+  --sm-accent: #4a90d9;
+  --sm-accent-hover: #5da0e0;
+  --sm-danger: #d96a5f;
+  --sm-warn: #d9a441;
+  --sm-ok: #5cb87a;
+  --sm-font: 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+  --sm-mono: 'ui-monospace, "SF Mono", "Cascadia Code", Consolas, monospace';
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  background: var(--sm-bg);
+  color: var(--sm-text);
+  font-family: var(--sm-font);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3 {
+  font-weight: 600;
+  margin: 0;
+}
+
+a {
+  color: var(--sm-accent);
+  text-decoration: none;
+}
+
+button {
+  font-family: var(--sm-font);
+}
+
+input,
+select,
+textarea {
+  font-family: var(--sm-font);
+  font-size: 13px;
+  color: var(--sm-text);
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: #333a44;
+  border-radius: 5px;
+  border: 2px solid var(--sm-surface);
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Compact Material overrides: keep dialogs/inputs in the editor idiom. */
+.mat-mdc-dialog-surface {
+  background: var(--sm-surface-2) !important;
+  border: 1px solid var(--sm-border);
+  border-radius: 8px !important;
+}
+.mat-mdc-text-field-wrapper {
+  background: var(--sm-surface) !important;
+}
