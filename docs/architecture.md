@@ -3,7 +3,7 @@
 ## Modules
 
 ```
-scenemind-ai-backend/            (this worktree; no GitHub repo yet — local only)
+scenemind-ai-backend/            (this worktree; target repo https://github.com/Sai5636789/Makeascene — local only until Sai approves a push)
 ├── backend/                     Spring Boot 3.4.5 app (Java 21, Maven)
 │   └── src/main/java/com/scenemind
 │       ├── auth/                User entity, BCrypt register/login, JWT (JJWT, 8h TTL)

@@ -6,6 +6,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
@@ -21,6 +23,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class SceneApiTest {
   @Autowired MockMvc mvc;
   @Autowired JdbcTemplate jdbc;
+  @PersistenceContext EntityManager em;
   private static final ObjectMapper M = new ObjectMapper();
 
   private record Ctx(String token, String projectId, String sceneId, JsonNode doc) {}
@@ -52,7 +55,8 @@ class SceneApiTest {
         .header("Authorization", "Bearer " + c.token()))
         .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1))
         .andExpect(jsonPath("$.state.sceneId").value(c.sceneId()));
-    // two version rows: create (rev 0) + save (rev 1)
+    // two version rows: create (rev 0) + save (rev 1) — flush JPA first so the JDBC query sees them
+    em.flush();
     Integer count = jdbc.queryForObject("SELECT COUNT(*) FROM scene_versions WHERE scene_id = ?::uuid",
         Integer.class, c.sceneId());
     assertEquals(2, count);

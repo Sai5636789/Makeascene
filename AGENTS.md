@@ -5,6 +5,8 @@ persistent; they outlive any single work session.
 
 ## Project
 
+**Repository:** https://github.com/Sai5636789/Makeascene ("Makeascene" is the repo name; SceneMind AI is the project name). No push without Sai's per-step approval.
+
 SceneMind AI is an MCP-powered agentic AI platform for interactive 3D scene
 generation, spatial reasoning, and real-time editing. Stack: Angular +
 Three.js frontend, Java 21 Spring Boot backend, Spring AI, PostgreSQL with

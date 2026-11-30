@@ -24,7 +24,7 @@ public class McpService {
     ServerParameters params = ServerParameters.builder(System.getProperty("java.home") + "/bin/java")
         .args("-Djava.net.preferIPv6Addresses=true", "-jar", jar.getAbsolutePath()).build();
     StdioClientTransport transport = new StdioClientTransport(params);
-    try (McpSyncClient client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(15)).build()) {
+    try (McpSyncClient client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build()) {
       client.initialize();
       McpSchema.ListToolsResult tools = client.listTools();
       return tools.tools().stream()
