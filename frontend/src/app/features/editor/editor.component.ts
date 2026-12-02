@@ -3,10 +3,12 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ApiService } from '../../core/services/api.service';
 import { SceneStateService, TransformMode } from '../../core/services/scene-state.service';
+import { SceneSyncService } from '../../core/services/scene-sync.service';
 import { Scene } from '../../core/models/scene';
 import { ViewportComponent } from './viewport.component';
 import { HierarchyComponent } from './hierarchy.component';
 import { AssetLibraryComponent } from './asset-library.component';
+import { RoomBuilderComponent } from './room-builder.component';
 import { PropertiesPanelComponent } from './properties-panel.component';
 import { ValidationPanelComponent } from './validation-panel.component';
 import { AiAgentPanelComponent } from './ai-agent-panel.component';
@@ -20,6 +22,7 @@ type RightTab = 'agent' | 'properties' | 'validation';
     ViewportComponent,
     HierarchyComponent,
     AssetLibraryComponent,
+    RoomBuilderComponent,
     PropertiesPanelComponent,
     ValidationPanelComponent,
     AiAgentPanelComponent,
@@ -63,11 +66,18 @@ type RightTab = 'agent' | 'properties' | 'validation';
           <button type="button" (click)="reload()">Reload scene from server</button>
         </div>
       }
+      @if (sync.toast(); as toast) {
+        <div class="toast" [class.error]="toast.kind === 'error'" role="status">
+          {{ toast.message }}
+          <button type="button" (click)="sync.dismissToast()" aria-label="Dismiss">✕</button>
+        </div>
+      }
 
       <div class="editor-body">
         <aside class="left-panel" [style.width.px]="leftWidth()">
           <app-hierarchy></app-hierarchy>
           <app-asset-library></app-asset-library>
+          <app-room-builder></app-room-builder>
         </aside>
         <div class="drag-divider" (pointerdown)="startResize($event, 'left')" role="separator" aria-label="Resize left panel"></div>
 
@@ -129,6 +139,9 @@ type RightTab = 'agent' | 'properties' | 'validation';
     .spacer { flex: 1; }
     .load-error { display: flex; align-items: center; gap: 12px; background: rgba(217, 106, 95, 0.12); border-bottom: 1px solid rgba(217, 106, 95, 0.4); color: #f0a49c; padding: 8px 12px; font-size: 12px; }
     .load-error button { padding: 4px 10px; background: var(--sm-surface-3); border: 1px solid var(--sm-border); border-radius: 4px; color: var(--sm-text); cursor: pointer; }
+    .toast { display: flex; align-items: center; gap: 12px; background: rgba(74, 144, 217, 0.12); border-bottom: 1px solid rgba(74, 144, 217, 0.4); color: #bcd8f5; padding: 8px 12px; font-size: 12px; }
+    .toast.error { background: rgba(217, 106, 95, 0.12); border-bottom-color: rgba(217, 106, 95, 0.4); color: #f0a49c; }
+    .toast button { margin-left: auto; padding: 2px 8px; background: none; border: none; color: inherit; cursor: pointer; font-size: 12px; }
     .editor-body { display: flex; flex: 1; min-height: 0; }
     .left-panel { width: 248px; min-width: 180px; max-width: 420px; background: var(--sm-surface); border-right: 1px solid var(--sm-border); overflow-y: auto; display: flex; flex-direction: column; flex-shrink: 0; }
     .right-panel { width: 300px; min-width: 220px; max-width: 480px; background: var(--sm-surface); border-left: 1px solid var(--sm-border); display: flex; flex-direction: column; flex-shrink: 0; }
@@ -154,6 +167,7 @@ export class EditorComponent implements OnInit, OnDestroy {
 
   readonly api = inject(ApiService);
   readonly state = inject(SceneStateService);
+  readonly sync = inject(SceneSyncService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
 
@@ -206,6 +220,7 @@ export class EditorComponent implements OnInit, OnDestroy {
     window.addEventListener('keydown', this.onKeyDown);
     this.projectId = this.route.snapshot.paramMap.get('projectId') ?? '';
     this.sceneId = this.route.snapshot.paramMap.get('sceneId') ?? '';
+    this.sync.setContext(this.projectId, this.sceneId);
     this.api.checkBackend().subscribe();
     this.api.listProjects().subscribe({
       next: (projects) => {

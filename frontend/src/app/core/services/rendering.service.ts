@@ -2,11 +2,14 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GeometryType, Scene, SceneDimensions, SceneObject, Vec3 } from '../models/scene';
+import { buildAssetGroup } from '../assets/asset-builders';
 import { degToRad, radToDeg } from '../utils/transform-math';
 
 export interface RenderingCallbacks {
   onSelect: (id: string | null) => void;
   onTransform: (id: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
+  /** Fired once when a TransformControls drag finishes (mouse up). */
+  onTransformEnd: (id: string, position: Vec3, rotation: Vec3, scale: Vec3) => void;
 }
 
 export type GizmoMode = 'translate' | 'rotate' | 'scale';
@@ -38,8 +41,14 @@ export class RenderingService {
   private rafId = 0;
   private disposed = false;
   private callbacks: RenderingCallbacks | null = null;
-  private readonly meshes = new Map<string, THREE.Mesh>();
+  /** One Three.js object per scene object: a Mesh for primitives, a Group for assets. */
+  private readonly objects = new Map<string, THREE.Object3D>();
+  /** Original emissive per mesh uuid, so group highlights can be restored. */
   private readonly originalEmissive = new Map<string, number>();
+  /** Scene-document visibility per object id (before the hide-walls override). */
+  private readonly docVisible = new Map<string, boolean>();
+  private wallIds = new Set<string>();
+  private wallsHidden = false;
   private selectedId: string | null = null;
   private downPos: { x: number; y: number } | null = null;
   private readonly raycaster = new THREE.Raycaster();
@@ -60,10 +69,28 @@ export class RenderingService {
       -((e.clientY - rect.top) / rect.height) * 2 + 1,
     );
     this.raycaster.setFromCamera(this.pointer, this.camera);
-    const hits = this.raycaster.intersectObjects([...this.meshes.values()], false);
-    const hit = hits.find((h) => (h.object as THREE.Mesh).visible);
-    this.callbacks?.onSelect(hit ? (hit.object.userData['sceneObjectId'] as string) : null);
+    // Recursive: asset objects are Groups, so hits land on child meshes.
+    const hits = this.raycaster.intersectObjects([...this.objects.values()], true);
+    const hit = hits.find((h) => this.isEffectivelyVisible(h.object));
+    if (!hit) {
+      this.callbacks?.onSelect(null);
+      return;
+    }
+    // Walk up from the child mesh to the scene object root.
+    let node: THREE.Object3D | null = hit.object;
+    while (node && !node.userData['sceneObjectId']) node = node.parent;
+    this.callbacks?.onSelect(node ? (node.userData['sceneObjectId'] as string) : null);
   };
+
+  /** Visible in the scene document AND not hidden by the hide-walls override. */
+  private isEffectivelyVisible(obj: THREE.Object3D): boolean {
+    let node: THREE.Object3D | null = obj;
+    while (node) {
+      if (!node.visible) return false;
+      node = node.parent;
+    }
+    return true;
+  }
 
   private readonly onKeyDown = (e: KeyboardEvent) => {
     if (e.key === 'f' || e.key === 'F') this.focusSelected();
@@ -157,7 +184,14 @@ export class RenderingService {
     this.gizmo.setSize(0.85);
     this.scene.add(this.gizmo.getHelper());
     this.gizmo.addEventListener('dragging-changed', (e) => {
-      if (this.orbit) this.orbit.enabled = !(e as unknown as { value: boolean }).value;
+      const dragging = (e as unknown as { value: boolean }).value;
+      if (this.orbit) this.orbit.enabled = !dragging;
+      // Drag finished: persist once (the viewport forwards this to the
+      // sync service). Live movement is reported via objectChange only.
+      if (!dragging && this.gizmo?.object && this.selectedId) {
+        const t = RenderingService.meshToTransform(this.gizmo.object);
+        this.callbacks?.onTransformEnd(this.selectedId, t.position, t.rotation, t.scale);
+      }
     });
     this.gizmo.addEventListener('objectChange', () => {
       const obj = this.gizmo?.object;
@@ -207,8 +241,9 @@ export class RenderingService {
 
   loadScene(scene: Scene): void {
     if (!this.scene) return;
-    for (const id of [...this.meshes.keys()]) this.removeObject(id);
+    for (const id of [...this.objects.keys()]) this.removeObject(id);
     this.select(null);
+    this.docVisible.clear();
     this.scene.background = new THREE.Color(scene.environment.backgroundColor);
     if (this.grid) this.grid.visible = scene.environment.gridVisible;
     for (const obj of scene.objects) this.addObject(obj);
@@ -216,65 +251,107 @@ export class RenderingService {
 
   addObject(obj: SceneObject): void {
     if (!this.scene) return;
-    const material = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(obj.material.color),
-      metalness: obj.material.metalness ?? 0.1,
-      roughness: obj.material.roughness ?? 0.7,
-      opacity: obj.material.opacity ?? 1,
-      transparent: (obj.material.opacity ?? 1) < 1,
-    });
-    const mesh = new THREE.Mesh(RenderingService.createGeometry(obj.type, obj.dimensions), material);
-    mesh.castShadow = obj.type !== 'plane';
-    mesh.receiveShadow = true;
-    mesh.userData['sceneObjectId'] = obj.id;
-    mesh.visible = obj.visible;
-    RenderingService.applyTransformToMesh(mesh, obj.position, obj.rotation, obj.scale);
-    this.scene.add(mesh);
-    this.meshes.set(obj.id, mesh);
+    let root: THREE.Object3D;
+    if (obj.type === 'asset' && obj.assetId) {
+      // Grouped-primitive model from the asset builders, sized to the
+      // object's catalog dimensions and centered on the pivot.
+      root = buildAssetGroup(obj.assetId, {
+        width: obj.dimensions.width ?? 1,
+        height: obj.dimensions.height ?? 1,
+        depth: obj.dimensions.depth ?? 1,
+      });
+    } else {
+      const material = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(obj.material.color),
+        metalness: obj.material.metalness ?? 0.1,
+        roughness: obj.material.roughness ?? 0.7,
+        opacity: obj.material.opacity ?? 1,
+        transparent: (obj.material.opacity ?? 1) < 1,
+      });
+      const mesh = new THREE.Mesh(RenderingService.createGeometry(obj.type, obj.dimensions), material);
+      mesh.castShadow = obj.type !== 'plane';
+      mesh.receiveShadow = true;
+      root = mesh;
+    }
+    root.userData['sceneObjectId'] = obj.id;
+    this.docVisible.set(obj.id, obj.visible);
+    root.visible = this.effectiveVisible(obj.id, obj.visible);
+    RenderingService.applyTransformToMesh(root, obj.position, obj.rotation, obj.scale);
+    this.scene.add(root);
+    this.objects.set(obj.id, root);
   }
 
   updateObject(obj: SceneObject): void {
-    const mesh = this.meshes.get(obj.id);
-    if (!mesh) {
+    const root = this.objects.get(obj.id);
+    if (!root) {
       this.addObject(obj);
       return;
     }
-    const mat = mesh.material as THREE.MeshStandardMaterial;
-    mat.color.set(obj.material.color);
-    mat.metalness = obj.material.metalness ?? 0.1;
-    mat.roughness = obj.material.roughness ?? 0.7;
-    mat.opacity = obj.material.opacity ?? 1;
-    mat.transparent = (obj.material.opacity ?? 1) < 1;
-    mat.needsUpdate = true;
-    mesh.visible = obj.visible;
-    RenderingService.applyTransformToMesh(mesh, obj.position, obj.rotation, obj.scale);
+    // Asset groups carry their own per-part colors from the builder; the
+    // stored material color is metadata only and does not recolor them.
+    if (root instanceof THREE.Mesh) {
+      const mat = root.material as THREE.MeshStandardMaterial;
+      mat.color.set(obj.material.color);
+      mat.metalness = obj.material.metalness ?? 0.1;
+      mat.roughness = obj.material.roughness ?? 0.7;
+      mat.opacity = obj.material.opacity ?? 1;
+      mat.transparent = (obj.material.opacity ?? 1) < 1;
+      mat.needsUpdate = true;
+    }
+    this.docVisible.set(obj.id, obj.visible);
+    root.visible = this.effectiveVisible(obj.id, obj.visible);
+    RenderingService.applyTransformToMesh(root, obj.position, obj.rotation, obj.scale);
     if (this.selectedId === obj.id) this.updateSelectionBox();
   }
 
   removeObject(id: string): void {
-    const mesh = this.meshes.get(id);
-    if (!mesh) return;
+    const root = this.objects.get(id);
+    if (!root) return;
     if (this.selectedId === id) this.select(null);
-    this.scene?.remove(mesh);
-    mesh.geometry.dispose();
-    (mesh.material as THREE.Material).dispose();
-    this.meshes.delete(id);
-    this.originalEmissive.delete(id);
+    this.scene?.remove(root);
+    root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (mesh.isMesh) {
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+      }
+    });
+    this.objects.delete(id);
+    this.docVisible.delete(id);
+  }
+
+  /** Wall objects for the hide-walls view override (floor excluded by the caller). */
+  setWallObjects(ids: string[]): void {
+    this.wallIds = new Set(ids);
+    this.applyWallVisibility();
+  }
+
+  /** Hide wall objects without deleting them; reappear when toggled off. */
+  setWallsHidden(hidden: boolean): void {
+    this.wallsHidden = hidden;
+    this.applyWallVisibility();
+  }
+
+  private effectiveVisible(id: string, docVisible: boolean): boolean {
+    return docVisible && !(this.wallsHidden && this.wallIds.has(id));
+  }
+
+  private applyWallVisibility(): void {
+    for (const [id, root] of this.objects) {
+      root.visible = this.effectiveVisible(id, this.docVisible.get(id) ?? true);
+    }
   }
 
   select(id: string | null): void {
     if (this.selectedId && this.selectedId !== id) this.clearHighlight(this.selectedId);
     this.selectedId = id;
     if (id) {
-      const mesh = this.meshes.get(id);
-      if (mesh) {
-        const mat = mesh.material as THREE.MeshStandardMaterial;
-        if (!this.originalEmissive.has(id)) this.originalEmissive.set(id, mat.emissive.getHex());
-        mat.emissive.setHex(SELECTED_EMISSIVE);
-        mat.emissiveIntensity = 0.55;
+      const root = this.objects.get(id);
+      if (root) {
+        this.setHighlight(root, true);
         if (this.gizmo) {
           const mode = this.gizmo.getMode();
-          this.gizmo.attach(mesh);
+          this.gizmo.attach(root);
           this.gizmo.setMode(mode);
         }
         this.updateSelectionBox();
@@ -294,8 +371,8 @@ export class RenderingService {
     }
     this.gizmo.setMode(mode);
     if (this.selectedId) {
-      const mesh = this.meshes.get(this.selectedId);
-      if (mesh) this.gizmo.attach(mesh);
+      const root = this.objects.get(this.selectedId);
+      if (root) this.gizmo.attach(root);
     }
   }
 
@@ -307,9 +384,9 @@ export class RenderingService {
   }
 
   focusSelected(): void {
-    const mesh = this.selectedId ? this.meshes.get(this.selectedId) : null;
-    if (!mesh || !this.camera || !this.orbit) return;
-    const box = new THREE.Box3().setFromObject(mesh);
+    const root = this.selectedId ? this.objects.get(this.selectedId) : null;
+    if (!root || !this.camera || !this.orbit) return;
+    const box = new THREE.Box3().setFromObject(root);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3()).length();
     const dir = this.camera.position.clone().sub(this.orbit.target).normalize();
@@ -318,20 +395,36 @@ export class RenderingService {
     this.orbit.update();
   }
 
+  /** Emissive highlight on every mesh of an object (a Group for assets). */
+  private setHighlight(root: THREE.Object3D, on: boolean): void {
+    root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mat = mesh.material as THREE.MeshStandardMaterial;
+      if (!mat || !('emissive' in mat)) return;
+      if (on) {
+        if (!this.originalEmissive.has(mesh.uuid)) this.originalEmissive.set(mesh.uuid, mat.emissive.getHex());
+        mat.emissive.setHex(SELECTED_EMISSIVE);
+        mat.emissiveIntensity = 0.55;
+      } else {
+        mat.emissive.setHex(this.originalEmissive.get(mesh.uuid) ?? 0x000000);
+        mat.emissiveIntensity = 1;
+      }
+    });
+  }
+
   private clearHighlight(id: string): void {
-    const mesh = this.meshes.get(id);
-    if (!mesh) return;
-    const mat = mesh.material as THREE.MeshStandardMaterial;
-    mat.emissive.setHex(this.originalEmissive.get(id) ?? 0x000000);
-    mat.emissiveIntensity = 1;
+    const root = this.objects.get(id);
+    if (!root) return;
+    this.setHighlight(root, false);
   }
 
   private updateSelectionBox(): void {
     if (!this.scene) return;
-    const mesh = this.selectedId ? this.meshes.get(this.selectedId) : null;
+    const root = this.selectedId ? this.objects.get(this.selectedId) : null;
     this.clearSelectionBox();
-    if (mesh) {
-      this.selectionBox = new THREE.BoxHelper(mesh, 0x4a90d9);
+    if (root) {
+      this.selectionBox = new THREE.BoxHelper(root, 0x4a90d9);
       this.scene.add(this.selectionBox);
     }
   }
@@ -363,7 +456,7 @@ export class RenderingService {
       this.renderer.domElement.removeEventListener('pointerdown', this.onPointerDown);
       this.renderer.domElement.removeEventListener('pointerup', this.onPointerUp);
     }
-    for (const id of [...this.meshes.keys()]) this.removeObject(id);
+    for (const id of [...this.objects.keys()]) this.removeObject(id);
     this.clearSelectionBox();
     this.gizmo?.dispose();
     this.orbit?.dispose();

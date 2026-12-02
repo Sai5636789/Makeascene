@@ -1,6 +1,7 @@
 import { Component, effect, ElementRef, inject, OnDestroy, signal, ViewChild } from '@angular/core';
 import { RenderingService } from '../../core/services/rendering.service';
 import { SceneStateService } from '../../core/services/scene-state.service';
+import { SceneSyncService } from '../../core/services/scene-sync.service';
 import { Scene } from '../../core/models/scene';
 
 /**
@@ -28,6 +29,7 @@ export class ViewportComponent implements OnDestroy {
   @ViewChild('host', { static: true }) host!: ElementRef<HTMLElement>;
 
   private readonly state = inject(SceneStateService);
+  private readonly sync = inject(SceneSyncService);
   private readonly rendering = new RenderingService();
 
   readonly webglOk = signal(true);
@@ -46,12 +48,25 @@ export class ViewportComponent implements OnDestroy {
       if (mode === 'select') this.rendering.setGizmoMode(null);
       else this.rendering.setGizmoMode(mode);
     });
+    // Hide-walls sync: room panel toggle -> renderer wall override.
+    effect(() => {
+      const ids = this.state.roomWallIds();
+      if (this.rendering.webglAvailable) this.rendering.setWallObjects(ids);
+    });
+    effect(() => {
+      const hidden = this.state.hideWalls();
+      if (this.rendering.webglAvailable) this.rendering.setWallsHidden(hidden);
+    });
   }
 
   ngAfterViewInit(): void {
     const ok = this.rendering.init(this.host.nativeElement, {
       onSelect: (id) => this.state.select(id),
       onTransform: (id, position, rotation, scale) => this.state.applyTransform(id, position, rotation, scale),
+      // Persist once, when the drag finishes — never on every mousemove.
+      onTransformEnd: (id, position, rotation, scale) => {
+        void this.sync.persistTransform(id, position, rotation, scale);
+      },
     });
     this.webglOk.set(ok);
   }

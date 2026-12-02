@@ -68,13 +68,17 @@ type Axis = 0 | 1 | 2;
         </div>
 
         <div class="group-title">Material</div>
-        <label class="field">
-          <span>Color</span>
-          <span class="color-row">
-            <input type="color" [value]="obj.material.color" (input)="setColor(obj, $any($event.target).value)" />
-            <code>{{ obj.material.color }}</code>
-          </span>
-        </label>
+        @if (obj.type === 'asset') {
+          <p class="muted">Asset colors are fixed by the model — recoloring applies to procedural primitives only.</p>
+        } @else {
+          <label class="field">
+            <span>Color</span>
+            <span class="color-row">
+              <input type="color" [value]="obj.material.color" (input)="setColor(obj, $any($event.target).value)" />
+              <code>{{ obj.material.color }}</code>
+            </span>
+          </label>
+        }
         <label class="field">
           <span>Metalness {{ fmt(obj.material.metalness ?? 0.1) }}</span>
           <input type="range" min="0" max="1" step="0.05" [value]="obj.material.metalness ?? 0.1"
