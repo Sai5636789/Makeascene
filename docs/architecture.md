@@ -81,6 +81,18 @@ Ollama — qwen2.5:7b (provisional; NOT present in the build VM)
 - `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}`
   (PUT body = full scene document; 409 on stale revision; 400 on invalid document)
 - `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only)
+- `GET /api/v1/scenes/{id}` — full scene document with revision
+  (project-scoped mirror: `GET /api/v1/projects/{projectId}/scenes/{sceneId}`)
+- Object APIs (each also mirrored under
+  `/api/v1/projects/{projectId}/scenes/{sceneId}/...`, all owner-scoped,
+  `expectedRevision` required): `POST /api/v1/scenes/{id}/objects` → 201,
+  `PATCH /api/v1/scenes/{id}/objects/{objectId}` (partial merge),
+  `DELETE /api/v1/scenes/{id}/objects/{objectId}`, `POST
+  /api/v1/scenes/{id}/room` (Floor + 4 walls, optional ceiling),
+  `POST /api/v1/scenes/{id}/validate` → `{status, issues[], suggestions[]}`
+- `GET /api/v1/assets`, `GET /api/v1/assets/{id}` — seeded 15-asset
+  procedural catalog (`?category=` filter); stale revision → structured
+  409 `{code: "STALE_REVISION", message, currentRevision}`
 - `POST /api/v1/agent/chat` (503 when Ollama is unreachable)
 - `GET /api/v1/mcp/tools` (503 when the MCP server jar is missing/unreachable)
 - `GET /api/v1/health` — `{status, postgres, redis, flyway, ollama}` (public)

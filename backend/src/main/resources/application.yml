@@ -39,6 +39,11 @@ management:
     health:
       show-details: when-authorized
 scenemind:
+  spatial:
+    # Overlap depth below this (meters) on a face counts as contact, not a collision.
+    contact-tolerance: ${SPATIAL_CONTACT_TOLERANCE:0.02}
+    # Grid step (meters) for the deterministic candidate-position search.
+    grid-step: ${SPATIAL_GRID_STEP:0.25}
   jwt:
     secret: ${JWT_SECRET:dev-only-secret-change-me-in-production-0123456789abcdef}
     ttl-hours: ${JWT_TTL_HOURS:8}
