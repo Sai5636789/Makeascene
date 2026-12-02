@@ -60,6 +60,8 @@ export interface ObjectMutationResponse {
 export interface ValidationIssueDto {
   message: string;
   objectId?: string;
+  /** Objects involved in the issue — the backend reports these, not a singular objectId. */
+  objectIds?: string[];
   severity?: string;
   /** Human-readable fix the user (or the app) can apply. */
   suggestedCorrection?: string;
