@@ -3,12 +3,13 @@
 **Repository:** https://github.com/Sai5636789/Makeascene (public; local-only build for now — pushes happen on Sai's approval)
 
 MCP-powered agentic AI platform for interactive 3D scene generation, spatial
-reasoning, and real-time editing. This worktree holds the Java backend, the
-MCP server, infrastructure, and docs. (The Angular frontend lives in a
-separate worktree and is owned by another worker.)
+reasoning, and real-time editing. This worktree holds the Java backend (with
+the integrated MCP server), infrastructure, and docs. (The Angular frontend
+lives in a separate worktree and is owned by another worker.)
 
-**Stack:** Java 21 · Spring Boot 3.4.5 · Spring AI 1.0.0 · PostgreSQL 16
-(JSONB) · Redis 7 · Flyway 11.16.0 · Ollama (host) · MCP over stdio.
+**Stack:** Java 21 · Spring Boot 3.4.5 · Spring AI 1.0.1 · PostgreSQL 16
+(JSONB) · Redis 7 · Flyway 11.16.0 · Ollama (host) · MCP over Streamable HTTP
+at `/mcp` (integrated in the backend).
 
 ## Quick start — Sai's Mac (Docker Compose)
 
@@ -19,10 +20,7 @@ Prerequisites: Docker Desktop, Ollama on the host.
 ollama serve
 ollama pull qwen2.5:7b        # provisional model choice; see "Ollama" below
 
-# 2. Build the MCP server jar (Compose mounts it into the backend container)
-cd mcp-server && ./mvnw package -DskipTests && cd ..
-
-# 3. Start everything
+# 2. Start everything
 cp .env.example .env          # adjust JWT_SECRET at least
 docker compose -f infrastructure/docker-compose.yml up --build
 ```
@@ -46,8 +44,8 @@ running locally.
 cd backend && ./mvnw test            # full test suite (real local Postgres)
 ./mvnw spring-boot:run               # http://localhost:8080
 
-# MCP server (build the jar the backend's /api/v1/mcp/tools needs)
-cd mcp-server && ./mvnw package -DskipTests
+# MCP verification client (10-step sequence over real Streamable HTTP)
+./mvnw -Dtest=McpVerificationClientTest test
 ```
 
 Config is env-driven with dev defaults (`backend/src/main/resources/application.yml`):
@@ -55,7 +53,7 @@ Config is env-driven with dev defaults (`backend/src/main/resources/application.
 `SPRING_DATASOURCE_USERNAME/PASSWORD` (default `scenemind`/`scenemind`),
 `SPRING_REDIS_HOST` (default `::1`), `JWT_SECRET`, `OLLAMA_BASE_URL`
 (default `http://localhost:11434`), `OLLAMA_MODEL` (default `qwen2.5:7b`),
-`MCP_SERVER_JAR`, `DEMO_SEED_ENABLED`. See `.env.example` for all vars.
+`MCP_SERVER_NAME/VERSION/ENDPOINT`, `DEMO_SEED_ENABLED`. See `.env.example` for all vars.
 
 ## API (Day 1)
 
@@ -64,7 +62,7 @@ Config is env-driven with dev defaults (`backend/src/main/resources/application.
 - Scenes: `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}` — PUT takes the full scene document; revision starts at 0, +1 per save, stale revision → 409, invalid document → 400
 - Assets: `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only; no file upload yet)
 - Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable
-- MCP: `GET /api/v1/mcp/tools` — lists tools from the real MCP server (`ping`, `scene.validate`)
+- MCP: `POST/GET/DELETE /mcp` — Streamable HTTP endpoint serving the 8 scene tools (`get_scene_context`, `search_assets`, `create_room`, `add_object`, `update_object`, `remove_object`, `validate_layout`, `save_scene`), JWT required; `GET /api/v1/mcp/tools` lists the same 8 from the server's live tool registry (see `docs/mcp-tools.md`)
 - Health: `GET /api/v1/health` (`{status, postgres, redis, flyway, ollama}`), `GET /actuator/health`
 - WebSocket: STOMP `/ws`, JWT required on CONNECT (`Authorization: Bearer <token>`)
 

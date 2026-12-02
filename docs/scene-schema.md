@@ -1,8 +1,7 @@
 # Scene schema
 
 Authoritative contract: `shared-contracts/scene-schema.json`
-(JSON Schema draft-07; mirrored in `backend/src/main/resources/scene-schema.json`
-and `mcp-server/src/main/resources/scene-schema.json`). The TypeScript mirror is
+(JSON Schema draft-07; mirrored in `backend/src/main/resources/scene-schema.json`). The TypeScript mirror is
 `shared-contracts/scene-schema.ts`. Do not change the wire format without
 changing all three together.
 

@@ -48,12 +48,8 @@ services:
       # Ollama runs on the HOST, not in Compose. host.docker.internal resolves to the Mac.
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
       OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5:7b}
-      MCP_SERVER_JAR: /app/mcp-server.jar
     ports:
       - "8080:8080"
-    volumes:
-      # Build the MCP server jar first: cd mcp-server && ./mvnw package -DskipTests
-      - ../mcp-server/target/scenemind-mcp-server-0.1.0.jar:/app/mcp-server.jar:ro
     depends_on:
       postgres:
         condition: service_healthy
