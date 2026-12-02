@@ -61,7 +61,9 @@ changing all three together.
   `SceneValidator`, networknt json-schema-validator) plus the extra rules
   above (`assetId` required for asset objects, non-zero scale). Failures
   return **400** with the violations listed.
-- The MCP tool `scene.validate` performs the same validation over stdio.
+- The MCP tool `validate_layout` performs the same validation over the
+  MCP endpoint (`POST /mcp`), plus the spatial checks in
+  `docs/mcp-tools.md`.
 
 ## Room construction convention
 
