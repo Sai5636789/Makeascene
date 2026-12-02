@@ -28,16 +28,28 @@ public class SceneValidator {
     Set<ValidationMessage> violations = schema.validate(scene);
     violations.forEach(v -> errors.add(v.getMessage()));
     if (!errors.isEmpty()) return errors;
-    // Extra rules: asset objects must reference an assetId; scale components must be non-zero.
+    // Non-finite numbers (e.g. 1e999 parses to Infinity) are not expressible
+    // in JSON and must never be persisted.
+    checkFinite(scene, errors);
+    if (!errors.isEmpty()) return errors;
+    // Extra rules: asset objects must reference an assetId; scale components must be positive.
     for (JsonNode obj : scene.path("objects")) {
       String name = obj.path("name").asText("(unnamed)");
       if ("asset".equals(obj.path("type").asText()) && obj.path("assetId").asText("").isBlank())
         errors.add("object '" + name + "': assetId is required when type is 'asset'");
       for (JsonNode s : obj.path("scale")) {
-        if (s.isNumber() && s.asDouble() == 0.0) { errors.add("object '" + name + "': scale components must be non-zero"); break; }
+        if (s.isNumber() && s.asDouble() <= 0.0) { errors.add("object '" + name + "': scale components must be positive"); break; }
       }
     }
     return errors;
+  }
+
+  private void checkFinite(JsonNode node, List<String> errors) {
+    if (node.isFloatingPointNumber() && !Double.isFinite(node.asDouble())) {
+      errors.add("scene contains a non-finite number");
+      return;
+    }
+    if (node.isArray() || node.isObject()) node.forEach(child -> checkFinite(child, errors));
   }
   public JsonNode parse(String json) {
     try { return mapper.readTree(json); } catch (Exception e) { throw new IllegalArgumentException("Invalid scene JSON: " + e.getMessage()); }

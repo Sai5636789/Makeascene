@@ -35,9 +35,18 @@ public class GlobalExceptionHandler {
   public ResponseEntity<ApiError> handleDenied(AccessDeniedException ex, HttpServletRequest req) {
     return error(HttpStatus.FORBIDDEN, "Access denied", req);
   }
+  @ExceptionHandler(StaleRevisionException.class)
+  public ResponseEntity<StaleRevisionBody> handleStaleRevision(StaleRevisionException ex, HttpServletRequest req) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(StaleRevisionBody.of(ex.getMessage(), ex.getCurrentRevision(), req.getRequestURI()));
+  }
   @ExceptionHandler(ResponseStatusException.class)
   public ResponseEntity<ApiError> handleStatus(ResponseStatusException ex, HttpServletRequest req) {
     return error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getReason() == null ? ex.getMessage() : ex.getReason(), req);
+  }
+  @ExceptionHandler(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException.class)
+  public ResponseEntity<ApiError> handleTypeMismatch(org.springframework.web.method.annotation.MethodArgumentTypeMismatchException ex, HttpServletRequest req) {
+    return error(HttpStatus.BAD_REQUEST, "Invalid value for '" + ex.getName() + "': " + ex.getValue(), req);
   }
   @ExceptionHandler(IllegalStateException.class)
   public ResponseEntity<ApiError> handleState(IllegalStateException ex, HttpServletRequest req) {

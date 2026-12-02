@@ -7,4 +7,9 @@ import java.util.UUID;
 public class SceneDtos {
   public record CreateRequest(@NotBlank @Size(max = 200) String name) {}
   public record SceneResponse(UUID id, UUID projectId, String name, int revision, JsonNode state, Instant createdAt, Instant updatedAt) {}
+  public record ObjectMutationResponse(JsonNode object, UUID sceneId, int revision) {}
+  public record RemoveObjectResponse(UUID removedId, UUID sceneId, int revision) {}
+  public record RoomDims(double width, double depth, double height, double wallThickness, boolean ceiling) {}
+  public record RoomResponse(java.util.List<UUID> objectIds, java.util.List<String> names,
+                             RoomDims room, UUID sceneId, int revision) {}
 }
