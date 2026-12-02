@@ -45,6 +45,29 @@ public class SceneDomainService {
 
   public record RoomCreation(Scene scene, List<UUID> objectIds, List<String> names) {}
   public record ObjectResult(Scene scene, JsonNode object) {}
+  public record Checkpoint(Scene scene, SceneVersion version) {}
+
+  /**
+   * Writes a checkpoint of the current document: a new {@code scene_versions}
+   * row and a server-side revision bump, exactly like a full-document save
+   * with no content change. The client's {@code expectedRevision} must equal
+   * the stored revision (stale → {@link StaleRevisionException}, 409).
+   * The caller-supplied description is validated and returned to the caller
+   * and logged; it is not persisted — {@code scene_versions} has no
+   * description column and the schema contract is unchanged.
+   */
+  @Transactional
+  public Checkpoint checkpoint(UUID sceneId, UUID ownerId, int expectedRevision, String description) {
+    if (description != null && description.length() > 500)
+      throw badRequest("description must be at most 500 characters");
+    Scene scene = get(sceneId, ownerId);
+    checkRevision(scene, expectedRevision);
+    ObjectNode doc = parseState(scene);
+    Scene persisted = persist(scene, doc);
+    SceneVersion version = versions.findTopBySceneIdOrderByRevisionDesc(scene.getId())
+        .orElseThrow(() -> new IllegalStateException("No version row for checkpoint of scene " + sceneId));
+    return new Checkpoint(persisted, version);
+  }
 
   // ---- scene lifecycle (Day 1 semantics preserved) ----
 
