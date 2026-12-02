@@ -1,7 +1,7 @@
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
 import { inject, Injectable, signal } from '@angular/core';
 import { catchError, map, Observable, of, timeout } from 'rxjs';
-import { Project, Scene, SceneSummary } from '../models/scene';
+import { Project, Scene, SceneObject, SceneSummary, Vec3 } from '../models/scene';
 
 export type BackendStatus = 'unknown' | 'connected' | 'unreachable';
 
@@ -22,6 +22,78 @@ function unwrapOne<T>(body: unknown): T {
     if (data && typeof data === 'object') return data as T;
   }
   return body as T;
+}
+
+export interface AssetDto {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  tags: string[];
+  dimensions: { width: number; height: number; depth: number };
+  thumbnail: string | null;
+  pivot: string;
+  license: string;
+}
+
+export interface RoomRequest {
+  expectedRevision: number;
+  width: number;
+  depth: number;
+  height: number;
+  wallThickness: number;
+  floorMaterial: string;
+  wallMaterial: string;
+}
+
+export interface RoomResponse {
+  objectIds: string[];
+  room: unknown;
+  revision: number;
+}
+
+export interface ObjectMutationResponse {
+  object: SceneObject;
+  revision: number;
+}
+
+export interface ValidationIssueDto {
+  message: string;
+  objectId?: string;
+  severity?: string;
+  /** Human-readable fix the user (or the app) can apply. */
+  suggestedCorrection?: string;
+  suggestion?: string;
+}
+
+export interface ValidationSuggestionDto {
+  objectId?: string;
+  message?: string;
+  /** Suggested new position for the object, when the backend offers one. */
+  position?: Vec3;
+  suggestedPosition?: Vec3;
+}
+
+export interface ServerValidationResult {
+  status: 'VALID' | 'WARNING' | 'INVALID';
+  issues: ValidationIssueDto[];
+  suggestions: ValidationSuggestionDto[];
+}
+
+function unwrapMutation(body: unknown): ObjectMutationResponse {
+  const res = unwrapOne<{ object: SceneObject; revision: number }>(body);
+  if (!res || !res.object || typeof res.revision !== 'number') {
+    throw new Error('Unexpected object-mutation response from backend.');
+  }
+  return res;
+}
+
+function unwrapRoom(body: unknown): RoomResponse {
+  const res = unwrapOne<RoomResponse>(body);
+  if (!res || !Array.isArray(res.objectIds) || typeof res.revision !== 'number') {
+    throw new Error('Unexpected room response from backend.');
+  }
+  return res;
 }
 
 interface SceneResponse {
@@ -143,6 +215,71 @@ export class ApiService {
     return this.http
       .put<unknown>(`/api/v1/projects/${projectId}/scenes/${scene.sceneId}`, scene)
       .pipe(map((body) => sceneFromResponse(body)), catchError((e) => this.fail(e)));
+  }
+
+  // --- Scene-object / room / asset endpoints (flat /api/v1/scenes routes) ---
+
+  /** GET /api/v1/assets — the procedural catalog (same 15 assets as the local catalog). */
+  listAssets(): Observable<AssetDto[]> {
+    return this.http
+      .get<unknown>('/api/v1/assets')
+      .pipe(map((body) => unwrapList<AssetDto>(body)), catchError((e) => this.fail(e)));
+  }
+
+  /** GET /api/v1/assets/:id — one catalog asset. */
+  getAsset(id: string): Observable<AssetDto> {
+    return this.http
+      .get<unknown>(`/api/v1/assets/${id}`)
+      .pipe(map((body) => unwrapOne<AssetDto>(body)), catchError((e) => this.fail(e)));
+  }
+
+  /** POST /api/v1/scenes/:sceneId/room — create a room (floor + walls). */
+  createRoom(sceneId: string, req: RoomRequest): Observable<RoomResponse> {
+    return this.http
+      .post<unknown>(`/api/v1/scenes/${sceneId}/room`, req)
+      .pipe(map((body) => unwrapRoom(body)), catchError((e) => this.fail(e)));
+  }
+
+  /** POST /api/v1/scenes/:sceneId/objects — add one object. */
+  addSceneObject(sceneId: string, expectedRevision: number, object: SceneObject): Observable<ObjectMutationResponse> {
+    return this.http
+      .post<unknown>(`/api/v1/scenes/${sceneId}/objects`, { expectedRevision, object })
+      .pipe(map((body) => unwrapMutation(body)), catchError((e) => this.fail(e)));
+  }
+
+  /** PATCH /api/v1/scenes/:sceneId/objects/:objectId — partial object update. */
+  patchSceneObject(
+    sceneId: string,
+    objectId: string,
+    expectedRevision: number,
+    patch: Partial<SceneObject>,
+  ): Observable<ObjectMutationResponse> {
+    return this.http
+      .patch<unknown>(`/api/v1/scenes/${sceneId}/objects/${objectId}`, { expectedRevision, ...patch })
+      .pipe(map((body) => unwrapMutation(body)), catchError((e) => this.fail(e)));
+  }
+
+  /** DELETE /api/v1/scenes/:sceneId/objects/:objectId — remove one object. */
+  deleteSceneObject(sceneId: string, objectId: string, expectedRevision: number): Observable<{ revision: number }> {
+    return this.http
+      .delete<unknown>(`/api/v1/scenes/${sceneId}/objects/${objectId}`, { body: { expectedRevision } })
+      .pipe(
+        map((body) => {
+          const res = unwrapOne<{ revision: number }>(body);
+          if (!res || typeof res.revision !== 'number') {
+            throw new Error('Unexpected object-delete response from backend.');
+          }
+          return res;
+        }),
+        catchError((e) => this.fail(e)),
+      );
+  }
+
+  /** POST /api/v1/scenes/:sceneId/validate — server-side scene validation. */
+  validateScene(sceneId: string): Observable<ServerValidationResult> {
+    return this.http
+      .post<unknown>(`/api/v1/scenes/${sceneId}/validate`, {})
+      .pipe(map((body) => unwrapOne<ServerValidationResult>(body)), catchError((e) => this.fail(e)));
   }
 
   private fail(err: unknown): Observable<never> {

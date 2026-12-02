@@ -6,10 +6,26 @@ import {
   SceneObject,
   Vec3,
 } from '../models/scene';
+import { AssetDefinition } from '../assets/asset-catalog';
 
 export type TransformMode = 'select' | 'translate' | 'rotate' | 'scale';
 
+/** Bounds of the room floor, when a room exists. */
+export interface RoomBounds {
+  width: number;
+  depth: number;
+  centerX: number;
+  centerZ: number;
+}
+
 const PALETTE = ['#4a90d9', '#d96a5f', '#5cb87a', '#d9a441', '#8e7cc3', '#4db6ac', '#e07a9a'];
+
+/** Names the room endpoint gives its objects; used to re-derive room membership after a reload. */
+const ROOM_NAME_PATTERN = /^(floor|wall)/i;
+
+function roomObjectIdsKey(sceneId: string): string {
+  return `scenemind:room:${sceneId}`;
+}
 
 function uuid(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
@@ -32,6 +48,8 @@ export class SceneStateService {
   private readonly dirtySignal = signal(false);
   private readonly savingSignal = signal(false);
   private readonly saveErrorSignal = signal<string | null>(null);
+  private readonly roomObjectIdsSignal = signal<string[]>([]);
+  private readonly hideWallsSignal = signal(false);
 
   readonly scene = this.sceneSignal.asReadonly();
   readonly selectedId = this.selectedIdSignal.asReadonly();
@@ -39,6 +57,8 @@ export class SceneStateService {
   readonly dirty = this.dirtySignal.asReadonly();
   readonly saving = this.savingSignal.asReadonly();
   readonly saveError = this.saveErrorSignal.asReadonly();
+  readonly roomObjectIds = this.roomObjectIdsSignal.asReadonly();
+  readonly hideWalls = this.hideWallsSignal.asReadonly();
 
   readonly objects = computed(() => this.sceneSignal()?.objects ?? []);
   readonly selectedObject = computed(() => {
@@ -48,18 +68,88 @@ export class SceneStateService {
   });
   readonly objectCount = computed(() => this.sceneSignal()?.objects.length ?? 0);
   readonly revision = computed(() => this.sceneSignal()?.revision ?? 0);
+  readonly roomExists = computed(() => this.roomObjectIdsSignal().length > 0);
+  readonly roomWallIds = computed(() => {
+    const ids = new Set(this.roomObjectIdsSignal());
+    const floor = this.roomFloorObject();
+    return this.objects().filter((o) => ids.has(o.id) && o.id !== floor?.id).map((o) => o.id);
+  });
+  /** The room floor object (the plane among the room objects), if any. */
+  readonly roomFloorObject = computed(() => {
+    const ids = new Set(this.roomObjectIdsSignal());
+    return this.objects().find((o) => ids.has(o.id) && o.type === 'plane') ?? null;
+  });
+  /** Floor footprint the asset library uses to place new assets inside the room. */
+  readonly roomBounds = computed((): RoomBounds | null => {
+    const floor = this.roomFloorObject();
+    if (!floor || !floor.dimensions.width || !floor.dimensions.height) return null;
+    return {
+      width: floor.dimensions.width,
+      depth: floor.dimensions.height,
+      centerX: floor.position[0],
+      centerZ: floor.position[2],
+    };
+  });
 
   loadScene(scene: Scene): void {
     this.sceneSignal.set(structuredClone(scene));
     this.selectedIdSignal.set(null);
     this.dirtySignal.set(false);
     this.saveErrorSignal.set(null);
+    this.deriveRoomObjectIds(scene);
   }
 
   clear(): void {
     this.sceneSignal.set(null);
     this.selectedIdSignal.set(null);
     this.dirtySignal.set(false);
+    this.roomObjectIdsSignal.set([]);
+    this.hideWallsSignal.set(false);
+  }
+
+  /**
+   * Re-derive which objects belong to the room after a (re)load. Priority:
+   * ids remembered from the room-create response (also kept in
+   * localStorage so a browser refresh restores them), then a name-based
+   * fallback for rooms created before this client knew the ids.
+   */
+  private deriveRoomObjectIds(scene: Scene): void {
+    let stored: string[] = [];
+    try {
+      stored = JSON.parse(localStorage.getItem(roomObjectIdsKey(scene.sceneId)) ?? '[]') as string[];
+    } catch {
+      stored = [];
+    }
+    const known = stored.filter((id) => scene.objects.some((o) => o.id === id));
+    if (known.length > 0) {
+      this.roomObjectIdsSignal.set(known);
+      return;
+    }
+    const named = scene.objects.filter((o) => ROOM_NAME_PATTERN.test(o.name)).map((o) => o.id);
+    this.roomObjectIdsSignal.set(named);
+  }
+
+  /** Remember the room objects returned by POST .../room (persisted for refresh). */
+  setRoomObjectIds(sceneId: string, ids: string[]): void {
+    this.roomObjectIdsSignal.set([...ids]);
+    try {
+      localStorage.setItem(roomObjectIdsKey(sceneId), JSON.stringify(ids));
+    } catch {
+      // localStorage unavailable — room membership still works this session.
+    }
+  }
+
+  clearRoomObjectIds(sceneId: string): void {
+    this.roomObjectIdsSignal.set([]);
+    try {
+      localStorage.removeItem(roomObjectIdsKey(sceneId));
+    } catch {
+      // ignore
+    }
+  }
+
+  setHideWalls(hidden: boolean): void {
+    this.hideWallsSignal.set(hidden);
   }
 
   setTransformMode(mode: TransformMode): void {
@@ -126,6 +216,47 @@ export class SceneStateService {
     this.dirtySignal.set(true);
   }
 
+  /** Remove several objects at once (room replacement). */
+  removeObjects(ids: string[]): void {
+    const idSet = new Set(ids);
+    this.sceneSignal.update((s) => {
+      if (!s) return s;
+      return { ...s, objects: s.objects.filter((o) => !idSet.has(o.id)) };
+    });
+    if (this.selectedIdSignal() && idSet.has(this.selectedIdSignal() as string)) {
+      this.selectedIdSignal.set(null);
+    }
+    this.dirtySignal.set(true);
+  }
+
+  /**
+   * Insert or replace one object with the server's authoritative copy
+   * (after POST/PATCH .../objects) and select it. Does not touch dirty:
+   * the object is persisted, but other local edits may still be unsaved.
+   */
+  upsertObject(obj: SceneObject): void {
+    this.sceneSignal.update((s) => {
+      if (!s) return s;
+      const exists = s.objects.some((o) => o.id === obj.id);
+      return {
+        ...s,
+        objects: exists ? s.objects.map((o) => (o.id === obj.id ? { ...obj } : o)) : [...s.objects, { ...obj }],
+      };
+    });
+    this.selectedIdSignal.set(obj.id);
+  }
+
+  /**
+   * Adopt the server revision after a successful object mutation
+   * (POST/PATCH/DELETE .../objects). The revision is the only thing that
+   * changes: the object itself is already in local state, and dirty is
+   * left alone because a partial mutation does not persist other local
+   * edits — only a full-document Save clears dirty.
+   */
+  applyServerRevision(revision: number): void {
+    this.sceneSignal.update((s) => (s ? { ...s, revision } : s));
+  }
+
   deleteSelected(): void {
     const id = this.selectedIdSignal();
     if (id) this.deleteObject(id);
@@ -146,7 +277,6 @@ export class SceneStateService {
     this.dirtySignal.set(false);
     this.saveErrorSignal.set(null);
   }
-
   setSaving(saving: boolean): void {
     this.savingSignal.set(saving);
   }
@@ -158,4 +288,28 @@ export class SceneStateService {
   markDirty(): void {
     this.dirtySignal.set(true);
   }
+}
+
+/**
+ * Build the SceneObject payload for adding a catalog asset to a scene.
+ * Type is "asset" with the catalog assetId; the pivot is the geometric
+ * center, so y is half the asset height to stand it on the floor.
+ */
+export function newAssetObject(asset: AssetDefinition, position: Vec3): SceneObject {
+  return {
+    id: uuid(),
+    name: asset.name,
+    type: 'asset',
+    assetId: asset.id,
+    position,
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    dimensions: {
+      width: asset.dimensions.width,
+      height: asset.dimensions.height,
+      depth: asset.dimensions.depth,
+    },
+    material: { color: '#8a8f98', metalness: 0.1, roughness: 0.8, opacity: 1 },
+    visible: true,
+  };
 }
