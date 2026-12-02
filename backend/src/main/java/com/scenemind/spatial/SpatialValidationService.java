@@ -302,7 +302,9 @@ public class SpatialValidationService {
         return new double[]{r, dim(dims, "height") / 2, r};
       }
       case "cone" -> { double r = dim(dims, "radius"); return new double[]{r, dim(dims, "height") / 2, r}; }
-      case "plane" -> { return new double[]{dim(dims, "width") / 2, 0, dim(dims, "height") / 2}; }
+      // A plane's local frame is XY (zero thickness in Z), like three.js
+      // PlaneGeometry: rotation -PI/2 about X lays it flat on the floor.
+      case "plane" -> { return new double[]{dim(dims, "width") / 2, dim(dims, "height") / 2, 0}; }
       case "asset" -> {
         if (assetId == null || !catalog.exists(assetId)) return null;
         double[] d = catalog.dimensions(assetId);
