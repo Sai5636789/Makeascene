@@ -97,4 +97,69 @@ describe('SceneStateService', () => {
     const service = TestBed.inject(SceneStateService);
     expect(() => service.addObject('box')).toThrow('No scene loaded.');
   });
+
+  it('applyServerRevision adopts the revision without clearing dirty', () => {
+    const service = setup();
+    service.addObject('box');
+    expect(service.dirty()).toBe(true);
+    service.applyServerRevision(4);
+    expect(service.revision()).toBe(4);
+    // A partial mutation does not persist other local edits, so dirty stays.
+    expect(service.dirty()).toBe(true);
+  });
+
+  it('upsertObject replaces the server copy and selects it', () => {
+    const service = setup();
+    const obj = service.addObject('box');
+    const serverCopy = { ...obj, name: 'Box 1 (server)', position: [3, 0.5, 0] as [number, number, number] };
+    service.upsertObject(serverCopy);
+    expect(service.objectCount()).toBe(1);
+    expect(service.selectedObject()?.name).toBe('Box 1 (server)');
+    expect(service.selectedObject()?.position).toEqual([3, 0.5, 0]);
+  });
+
+  it('tracks room objects and derives floor bounds', () => {
+    const service = setup();
+    const floor = service.addObject('plane');
+    service.updateObject(floor.id, {
+      name: 'Floor',
+      dimensions: { width: 6, height: 5 },
+      position: [0, 0.01, 0],
+    });
+    const wall = service.addObject('box');
+    service.updateObject(wall.id, { name: 'Wall North' });
+    service.setRoomObjectIds(service.scene()?.sceneId ?? '', [floor.id, wall.id]);
+    expect(service.roomExists()).toBe(true);
+    expect(service.roomFloorObject()?.id).toBe(floor.id);
+    expect(service.roomWallIds()).toEqual([wall.id]);
+    expect(service.roomBounds()).toEqual({ width: 6, depth: 5, centerX: 0, centerZ: 0 });
+    service.setHideWalls(true);
+    expect(service.hideWalls()).toBe(true);
+  });
+
+  it('re-derives room membership from object names after a reload', () => {
+    const service = setup();
+    const floor = service.addObject('plane');
+    service.updateObject(floor.id, { name: 'Floor', dimensions: { width: 6, height: 5 } });
+    const wall = service.addObject('box');
+    service.updateObject(wall.id, { name: 'Wall North' });
+    // Simulate a reload: loadScene re-derives from names (no stored ids).
+    const scene = service.scene();
+    if (!scene) throw new Error('no scene');
+    service.loadScene({ ...scene, revision: 2 });
+    expect(service.roomObjectIds().sort()).toEqual([floor.id, wall.id].sort());
+    expect(service.roomBounds()?.width).toBe(6);
+  });
+
+  it('does not treat a lone floor as a room (seeded demo scene)', () => {
+    const service = setup();
+    const floor = service.addObject('plane');
+    service.updateObject(floor.id, { name: 'Floor', dimensions: { width: 10, height: 10 } });
+    const scene = service.scene();
+    if (!scene) throw new Error('no scene');
+    service.loadScene({ ...scene, revision: 2 });
+    expect(service.roomObjectIds()).toEqual([]);
+    expect(service.roomExists()).toBe(false);
+    expect(service.roomBounds()).toBeNull();
+  });
 });
