@@ -1,6 +1,7 @@
 package com.scenemind.mcp;
 import org.springframework.ai.tool.ToolCallback;
 import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -17,13 +18,14 @@ import java.util.Map;
  */
 @Service
 public class McpService {
-  private final List<ToolCallbackProvider> providers;
+  private final ToolCallbackProvider provider;
 
-  public McpService(List<ToolCallbackProvider> providers) { this.providers = providers; }
+  public McpService(@Qualifier("sceneToolCallbackProvider") ToolCallbackProvider provider) {
+    this.provider = provider;
+  }
 
   public List<Map<String, Object>> listTools() {
-    return providers.stream()
-        .flatMap(p -> Arrays.stream(p.getToolCallbacks()))
+    return Arrays.stream(provider.getToolCallbacks())
         .map(ToolCallback::getToolDefinition)
         .map(def -> {
           Map<String, Object> tool = new LinkedHashMap<>();

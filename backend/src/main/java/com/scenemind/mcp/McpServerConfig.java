@@ -12,6 +12,7 @@ import io.modelcontextprotocol.spec.McpStreamableServerTransportProvider;
 import org.springframework.ai.mcp.McpToolUtils;
 import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.ai.tool.method.MethodToolCallbackProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -83,7 +84,7 @@ public class McpServerConfig {
   @Bean
   public McpSyncServer mcpSyncServer(
       McpStreamableServerTransportProvider transport,
-      ToolCallbackProvider tools,
+      @Qualifier("sceneToolCallbackProvider") ToolCallbackProvider tools,
       @Value("${scenemind.mcp.server-name:scenemind-mcp-server}") String name,
       @Value("${scenemind.mcp.server-version:0.1.0}") String version) {
     List<SyncToolSpecification> specs =
