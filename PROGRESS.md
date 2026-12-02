@@ -270,3 +270,31 @@ are wired and waiting on the endpoints.
 
 - `90a4a16` assets: procedural catalog of 15 assets with grouped-primitive builders and thumbnails
 - `55b5aab` editor: asset library UI, room builder, drag-end persistence, server validation
+
+### Verification fixes (branch `feature/day2-verification-fixes`, 2026-11-30)
+
+Three defects from Day 2 final verification on merged main (`513a6e5`), all
+fixed frontend-only and verified in a real browser (headless Chromium, demo
+login, throwaway scene — Studio Scene untouched at rev 0, 7 objects):
+
+- Room builder shipped colour-name defaults (`wood`/`plaster`) the backend
+  validator rejects with 400. Defaults are now `#9c7b54` / `#ddd6c9`, inputs
+  labelled as hex colours with a `#rrggbb` placeholder, and non-hex input is
+  rejected client-side with a clear message. Verified: room created with
+  shipped defaults, rev 0 → 1, Floor + 4 walls render.
+- Asset thumbnails were all broken: `thumbnailFor()` returned the server's
+  `procedural:<id>` token before consulting locally rendered data URLs, and
+  the renderer skipped any asset with a server thumbnail set. It now prefers
+  the local data URL and uses the server value only for real http(s)/data:
+  URLs. Verified: 15/15 thumbnails load (`naturalWidth > 0`), 0 console errors.
+- "Move to suggested position" never rendered: `suggestionFor()` matched on
+  a singular `issue.objectId` that is always undefined, while the backend
+  reports `objectIds[]`. It now matches any suggestion whose objectId is in
+  `issue.objectIds` (singular kept as legacy fallback); `objectIds` added to
+  the validation issue type. Verified: deliberate sofa/coffee-table overlap
+  (both at `[-1.4, 0.425, 0]`) → INVALID with 2 fix buttons → click → VALID.
+- Build passes; `npm test -- --watch=false`: 67 passed (10 files), incl. 9
+  new regression tests in `verification-fixes.spec.ts`.
+- Known issue (not fixed): gizmo drags perturb Y slightly (e.g. sofa
+  0.425 → 0.672 on an X drag) — the drag does not stay purely on the
+  grabbed axis.
