@@ -6,14 +6,13 @@ import { SceneSyncService } from './scene-sync.service';
 import { ApiService } from './api.service';
 import { SceneStateService } from './scene-state.service';
 import { ASSET_BY_ID } from '../assets/asset-catalog';
-import { newEmptyScene, Scene } from '../models/scene';
+import { newEmptyScene, Scene, SceneObject } from '../models/scene';
 
 function conflict(): HttpErrorResponse {
   return new HttpErrorResponse({ status: 409, statusText: 'Conflict', error: { currentRevision: 5 } });
 }
 
-function setup() {
-  const scene = newEmptyScene('00000000-0000-4000-8000-000000000001', 'Test Scene');
+function setup(scene = newEmptyScene('00000000-0000-4000-8000-000000000001', 'Test Scene')) {
   const reloaded: Scene = { ...newEmptyScene(scene.sceneId, 'Test Scene'), revision: 5 };
   const api = {
     getScene: vi.fn(() => of(reloaded)),
@@ -53,6 +52,76 @@ function setup() {
   const sync = TestBed.inject(SceneSyncService);
   sync.setContext('project-1', scene.sceneId);
   return { api, state, sync, scene, reloaded };
+}
+
+/** A scene with a room (Floor + 4 walls, as the backend builds them) and a Sofa at the centre. */
+function roomScene(width = 6, depth = 5, withSofa = true): Scene {
+  const scene = newEmptyScene('00000000-0000-4000-8000-000000000001', 'Room Scene');
+  const height = 2.7;
+  const t = 0.15;
+  const halfH = height / 2;
+  const base: Omit<SceneObject, 'id' | 'name' | 'type' | 'position' | 'dimensions'> = {
+    rotation: [0, 0, 0],
+    scale: [1, 1, 1],
+    material: { color: '#888888' },
+    visible: true,
+  };
+  const objects: SceneObject[] = [
+    {
+      ...base,
+      id: 'floor',
+      name: 'Floor',
+      type: 'plane',
+      position: [0, 0, 0],
+      rotation: [-Math.PI / 2, 0, 0],
+      dimensions: { width, height: depth },
+    },
+    {
+      ...base,
+      id: 'wall-n',
+      name: 'Wall North',
+      type: 'box',
+      position: [0, halfH, -depth / 2],
+      dimensions: { width: width + 2 * t, height, depth: t },
+    },
+    {
+      ...base,
+      id: 'wall-s',
+      name: 'Wall South',
+      type: 'box',
+      position: [0, halfH, depth / 2],
+      dimensions: { width: width + 2 * t, height, depth: t },
+    },
+    {
+      ...base,
+      id: 'wall-e',
+      name: 'Wall East',
+      type: 'box',
+      position: [width / 2, halfH, 0],
+      dimensions: { width: t, height, depth },
+    },
+    {
+      ...base,
+      id: 'wall-w',
+      name: 'Wall West',
+      type: 'box',
+      position: [-width / 2, halfH, 0],
+      dimensions: { width: t, height, depth },
+    },
+  ];
+  if (withSofa) {
+    objects.push({
+      ...base,
+      id: 'sofa-1',
+      name: 'Sofa',
+      type: 'asset',
+      assetId: 'sofa',
+      position: [0, 0.45, 0],
+      dimensions: { width: 2.0, height: 0.9, depth: 0.85 },
+    });
+  }
+  scene.objects = objects;
+  return scene;
 }
 
 describe('SceneSyncService', () => {
@@ -95,8 +164,7 @@ describe('SceneSyncService', () => {
     expect(state.objects()[0].assetId).toBe('sofa');
   });
 
-  it('addAsset surfaces a 400 as an error toast and adds nothing', async () => {
-    const { api, state, sync } = setup();
+  it('addAsset surfaces a 400 as an error toast and adds nothing', async () => {    const { api, state, sync } = setup();
     const sofa = ASSET_BY_ID.get('sofa');
     if (!sofa) throw new Error('no sofa in catalog');
     api.addSceneObject.mockImplementationOnce(() =>
@@ -112,6 +180,32 @@ describe('SceneSyncService', () => {
     expect(added).toBeNull();
     expect(state.objectCount()).toBe(0);
     expect(sync.toast()?.message).toContain('Asset is too large for the room.');
+    expect(sync.toast()?.kind).toBe('error');
+  });
+
+  it('addAsset places a Coffee Table clear of the Sofa in a 6x5 room', async () => {
+    const { api, state, sync } = setup(roomScene());
+    expect(state.roomBounds()).toEqual({ width: 6, depth: 5, centerX: 0, centerZ: 0 });
+    const table = ASSET_BY_ID.get('coffee-table');
+    if (!table) throw new Error('no coffee-table in catalog');
+    const added = await sync.addAsset(table);
+    expect(added).not.toBeNull();
+    // First free grid cell clear of the centre Sofa and both walls.
+    expect(added?.position).toEqual([-2.15, 0.225, -1.95]);
+    expect(sync.toast()).toBeNull();
+    const posted = api.addSceneObject.mock.calls[0][2] as { position: [number, number, number] };
+    expect(posted.position).toEqual([-2.15, 0.225, -1.95]);
+  });
+
+  it('addAsset falls back to the default position with a toast when the room is full', async () => {
+    const { api, sync } = setup(roomScene(1, 1, false));
+    const sofa = ASSET_BY_ID.get('sofa');
+    if (!sofa) throw new Error('no sofa in catalog');
+    const added = await sync.addAsset(sofa);
+    expect(added).not.toBeNull();
+    expect(api.addSceneObject).toHaveBeenCalledTimes(1);
+    expect(sync.toast()?.message).toContain('No free spot found');
+    expect(sync.toast()?.message).toContain('check validation');
     expect(sync.toast()?.kind).toBe('error');
   });
 
