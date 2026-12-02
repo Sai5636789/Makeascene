@@ -187,3 +187,86 @@ Skipped: 0. BUILD SUCCESS.** (The 44 pre-existing tests all still pass;
 - `scenes: project and scene CRUD with JSONB state and revision guard`
 - `mcp: MCP server with scene.validate tool and client tool listing`
 - (plus fix commits below)
+
+---
+
+## Frontend — asset library, rooms, persistence (branch `feature/asset-library`, 2026-11-30)
+
+Worktree `scenemind-ai-assets`, base `63139fe`. No backend touched; no push.
+
+### What works (verified 2026-11-30)
+
+- **Asset library:** 15 catalog assets with real rendered thumbnails
+  (offscreen WebGL, fixed 3/4 angle, cached data URLs), search
+  (name/description/tags) and 8 category chips. Verified live in a real
+  headless Chromium against the dev server (:4201): 15 cards, 15 data-URL
+  thumbnails, search "chair" → 3, category Bedroom → Bed only.
+  Screenshot `screenshots/11-asset-library.png`.
+- **Asset builders:** one grouped-primitive builder per asset
+  (`core/assets/asset-builders.ts`); every builder returns a Group with
+  >1 mesh and exact catalog bounding-box dimensions, centered on the
+  pivot. Verified by unit tests and by rendering sofa / coffee table /
+  television in the viewport from scene objects
+  (`screenshots/12-furnished-room.png`).
+- **Rendering:** `RenderingService` renders asset Groups (recursive
+  picking, per-mesh selection highlight, gizmo attach, BoxHelper),
+  primitive meshes unchanged. Click-select on a sofa, Move-gizmo drag,
+  and the properties panel (type `asset`, fixed-colors note) verified
+  live (`screenshots/14-sofa-selected.png`, `15-sofa-moved.png`).
+- **Drag-end persistence:** a gizmo drag persists once via PATCH on
+  mouse-up (never per mousemove). Live: drag moved sofa X 0 → 1.537;
+  the PATCH failed with 500 (endpoint not live — see below) and the UI
+  showed "Could not save the move. The server returned an error (500)."
+  with the move kept locally as "Unsaved changes".
+- **Refresh persistence:** reload re-GETs the scene; the 3-asset scene
+  survived refresh with revision intact
+  (`screenshots/16-after-refresh.png`).
+- **Room builder UI:** 6 × 5 × 2.7 m defaults, 0.15 m walls,
+  wood/plaster materials, confirm-to-replace, Hide walls toggle.
+  Room membership is remembered from the create response + localStorage;
+  a lone "Floor" plane (seeded demo scene) is NOT treated as a room
+  (bug found live, fixed, covered by tests).
+- **Validation tab:** server validation via POST .../validate with
+  status badge, issues + suggested corrections, and apply-suggested-
+  placement; loading/failure states shown. Live: failure path shows
+  "Server validation failed — the server returned an error."
+- **Error handling:** every Day 2 call that fails shows a toast/error
+  text — nothing fails silently. The backend status dot no longer flips
+  to "unreachable" on a 5xx (a 5xx is a live backend answering); only a
+  network failure (status 0) does that.
+- **Full-document Save** unchanged (PUT, Day 1 route).
+
+### Tests — 57/57 passing
+
+`cd frontend && npm test -- --watch=false` — **Tests: 58 passed, 0 failed
+(9 files).** New: asset catalog (9), asset builders (8), scene-state
+room/revision (5 new), scene-sync 409/retry (5). Build passes
+(`npm run build`).
+
+### NOT yet verified live — backend endpoints not live
+
+The parallel backend worker's endpoints were NOT live at verification
+time (2026-11-30 ~06:32 EST): `GET /api/v1/assets` → 500 "No static
+resource api/v1/assets" on the running backend (restarted 06:31, still
+the Day 1 code). The frontend was built strictly against the contract
+and every call path was exercised against the live backend to prove the
+failure is visible, not silent. Still to verify once the endpoints land:
+create a 6×5 room via the UI, add sofa + coffee table + TV via the
+library, move the sofa (PATCH success + revision bump), Save, refresh,
+toggle Hide walls, run server validation. The UI flows for all of these
+are wired and waiting on the endpoints.
+
+### Verification artifacts (temporary, in the dev DB — safe to delete)
+
+- Project `zz-asset-verify` (`ea70c32e-e546-4a04-9c7f-82b20b47006e`),
+  scene "Asset Render Check" (`d46c1bea-8d4b-4fd9-8981-98deeb3e25c6`),
+  revision 1, 3 asset objects (sofa, coffee table, television) seeded
+  via the working Day 1 PUT to prove the asset render path. The demo
+  scene (Studio Scene) was NOT modified — still revision 0, 7 objects.
+- Dev server for this worktree was left running on :4201 (the Day 1
+  :4200 server belongs to the main worktree and was not touched).
+
+### Commits (branch `feature/asset-library`)
+
+- `90a4a16` assets: procedural catalog of 15 assets with grouped-primitive builders and thumbnails
+- `55b5aab` editor: asset library UI, room builder, drag-end persistence, server validation
