@@ -283,7 +283,10 @@ export class ApiService {
   }
 
   private fail(err: unknown): Observable<never> {
-    if (err instanceof HttpErrorResponse && (err.status === 0 || err.status >= 500)) {
+    // Only a network failure (status 0) means the backend is unreachable.
+    // A 4xx/5xx is a response from a live backend, so the status dot must
+    // not flip to "unreachable" just because one endpoint errored.
+    if (err instanceof HttpErrorResponse && err.status === 0) {
       this.statusSignal.set('unreachable');
     }
     throw err;

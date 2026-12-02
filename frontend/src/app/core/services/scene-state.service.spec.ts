@@ -141,11 +141,25 @@ describe('SceneStateService', () => {
     const service = setup();
     const floor = service.addObject('plane');
     service.updateObject(floor.id, { name: 'Floor', dimensions: { width: 6, height: 5 } });
+    const wall = service.addObject('box');
+    service.updateObject(wall.id, { name: 'Wall North' });
     // Simulate a reload: loadScene re-derives from names (no stored ids).
     const scene = service.scene();
     if (!scene) throw new Error('no scene');
     service.loadScene({ ...scene, revision: 2 });
-    expect(service.roomObjectIds()).toEqual([floor.id]);
+    expect(service.roomObjectIds().sort()).toEqual([floor.id, wall.id].sort());
     expect(service.roomBounds()?.width).toBe(6);
+  });
+
+  it('does not treat a lone floor as a room (seeded demo scene)', () => {
+    const service = setup();
+    const floor = service.addObject('plane');
+    service.updateObject(floor.id, { name: 'Floor', dimensions: { width: 10, height: 10 } });
+    const scene = service.scene();
+    if (!scene) throw new Error('no scene');
+    service.loadScene({ ...scene, revision: 2 });
+    expect(service.roomObjectIds()).toEqual([]);
+    expect(service.roomExists()).toBe(false);
+    expect(service.roomBounds()).toBeNull();
   });
 });

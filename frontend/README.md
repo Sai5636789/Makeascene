@@ -42,6 +42,54 @@ endpoint check passes (lesson learned on SyncSpace).
   `{id, projectId, name, revision, state, …}` — the scene document lives in
   `state`, not at the top level (`ApiService` unwraps it).
 - `GET /api/v1/health` — backend status probe.
+- Asset/room/object endpoints (flat `/api/v1/scenes/:sceneId` routes):
+  `GET /api/v1/assets`, `GET /api/v1/assets/:id`,
+  `POST …/scenes/:sceneId/room` (`{expectedRevision, width, depth, height, wallThickness, floorMaterial, wallMaterial}`),
+  `POST …/scenes/:sceneId/objects` (`{expectedRevision, object}`),
+  `PATCH …/scenes/:sceneId/objects/:objectId` (`{expectedRevision, …partial}`),
+  `DELETE …/scenes/:sceneId/objects/:objectId` (`{expectedRevision}`),
+  `POST …/scenes/:sceneId/validate`. Every mutation returns the new
+  `revision`; a stale `expectedRevision` gets 409 and the editor reloads
+  the authoritative scene. These are implemented against the contract —
+  see "Asset library" below for the live status.
+
+## Asset library, rooms, and persistence
+
+- **Library** (`core/assets/` + `features/editor/asset-library.component.ts`):
+  15 procedural assets (sofa, armchair, coffee table, dining table,
+  dining chair, office desk, office chair, television, bookshelf, bed,
+  floor lamp, indoor plant, window, door, cabinet) with exact catalog
+  ids/names/categories/dimensions — the same list the backend serves
+  from `GET /api/v1/assets`. Each asset is built from grouped Three.js
+  primitives by a builder in `asset-builders.ts` (never a single box),
+  centered on the pivot with exact catalog bounding-box dimensions.
+  Thumbnails are real offscreen WebGL renders (fixed 3/4 camera, neutral
+  background), cached as data URLs by `ThumbnailService`. Search matches
+  name/description/tags; category chips filter the 8 categories. Clicking
+  an asset adds it via `POST …/objects` at a free position inside the room
+  bounds (or near the origin); on 409 the scene reloads and the add retries
+  once. If the assets endpoint is unreachable, the identical built-in
+  catalog is shown and the panel says so.
+- **Rooms** (`features/editor/room-builder.component.ts`): width/depth/
+  height/wall-thickness/floor-material/wall-material inputs (defaults
+  6 × 5 × 2.7 m, 0.15 m walls); "Create room" calls `POST …/room` and
+  renders floor + walls. Replacing an existing room asks first, deletes
+  the old room objects, then creates the new one. "Hide walls" hides wall
+  objects from view without deleting them. Room membership is remembered
+  from the create response and in `localStorage`, so it survives refresh;
+  a lone "Floor" plane (the seeded demo scene) is not treated as a room.
+- **Persistence** (`core/services/scene-sync.service.ts`): when a gizmo
+  drag finishes, the transform is persisted once via `PATCH …/objects/:id`
+  with the current revision — never on every mousemove. The local revision
+  is adopted from each mutation response; on 409 the scene reloads from
+  GET and a toast says "Scene changed elsewhere — reloaded latest
+  revision". The Save button still uses the full-document PUT. Scenes
+  reload from GET on open, so they survive a browser refresh.
+- **Validation tab**: "Run server validation" calls `POST …/validate` and
+  shows status (VALID/WARNING/INVALID), each issue with its message and
+  suggested correction, and a "Move to suggested position" action where
+  the backend returns a placement. Loading and failure states are shown
+  in the UI; the live client-side checks remain below.
 
 ## Demo scene ("makeascene")
 
@@ -68,4 +116,6 @@ scene and never fakes the demo contents.
 viewport, hierarchy, and properties panel all read/write through it.
 `RenderingService` owns one `WebGLRenderer` for the editor's lifetime and is
 never recreated per scene update. Rotations are stored in radians (Euler XYZ)
-and displayed in degrees.
+and displayed in degrees. `SceneSyncService` owns the incremental server
+mutations (add/patch/delete object, room, validate) with the revision
+discipline above; the full-document Save still goes through `ApiService`.

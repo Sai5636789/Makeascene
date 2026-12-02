@@ -111,7 +111,10 @@ export class SceneStateService {
    * Re-derive which objects belong to the room after a (re)load. Priority:
    * ids remembered from the room-create response (also kept in
    * localStorage so a browser refresh restores them), then a name-based
-   * fallback for rooms created before this client knew the ids.
+   * fallback for rooms created before this client knew the ids. The
+   * fallback requires BOTH a floor-like plane and a wall-like box: the
+   * seeded demo scene has a "Floor" plane but no walls, and it is not a
+   * room, so a floor alone must not count.
    */
   private deriveRoomObjectIds(scene: Scene): void {
     let stored: string[] = [];
@@ -125,8 +128,10 @@ export class SceneStateService {
       this.roomObjectIdsSignal.set(known);
       return;
     }
-    const named = scene.objects.filter((o) => ROOM_NAME_PATTERN.test(o.name)).map((o) => o.id);
-    this.roomObjectIdsSignal.set(named);
+    const named = scene.objects.filter((o) => ROOM_NAME_PATTERN.test(o.name));
+    const hasFloor = named.some((o) => o.type === 'plane' && /^floor/i.test(o.name));
+    const hasWall = named.some((o) => o.type !== 'plane' && /^wall/i.test(o.name));
+    this.roomObjectIdsSignal.set(hasFloor && hasWall ? named.map((o) => o.id) : []);
   }
 
   /** Remember the room objects returned by POST .../room (persisted for refresh). */
