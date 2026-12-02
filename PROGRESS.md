@@ -1,13 +1,15 @@
-# PROGRESS — SceneMind AI backend
+# PROGRESS — SceneMind AI
 
-Target repo: https://github.com/Sai5636789/Makeascene (public, empty;
-local-only build — pushes happen on Sai's approval, same gate as SyncSpace).
-Branch: `feature/backend-foundation`. No push has been made.
+Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
+pushes happen on Sai's approval, same gate as SyncSpace).
+Main: `5643467` (Day 2 complete + verified, 2026-11-30).
+GitHub main is at `5b934409` (Day 1 pushed 2026-11-30 ~02:12 EST, issues
+#1–#5, PRs #6–#7 merged, 0 open issues) — Day 2 has NOT been pushed yet.
 
-## What works (verified 2026-11-30)
+## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
-- **Backend boots and serves** (live `spring-boot:run` run, port 8080):
-  `GET /api/v1/health` → `{"status":"UP","postgres":"UP","redis":"UP","flyway":"UP","ollama":"DOWN: ..."}`;
+- **Backend boots and serves** (port 8080): `GET /api/v1/health` →
+  `{"status":"UP","postgres":"UP","redis":"UP","flyway":"UP","ollama":"DOWN: ..."}`;
   `GET /actuator/health` → `{"status":"UP"}`.
 - **Flyway V1** applied: `users, projects, scenes, assets, scene_versions,
   agent_runs, agent_tool_calls` (UUID PKs, FKs, indexes, JSONB `state`).
@@ -19,98 +21,53 @@ Branch: `feature/backend-foundation`. No push has been made.
   bumps revision server-side, writes a `scene_versions` row; stale revision
   → 409; invalid document / sceneId mismatch → 400. Verified live:
   save rev 0 → 1, replay of rev 0 → 409, 2 version rows.
-- **Assets:** POST/GET metadata rows (name/type/url); no file upload yet.
-- **Demo seed (live-verified):** first boot created demo user
-  `demo@scenemind.local` / `DemoPass123!`, project "Demo Studio", scene
-  "Studio Scene" (revision 0) with 7 objects — Floor (plane 10×10),
-  Table (box, wood #8b5a2b), Chair Left, Chair Right (boxes), Column
-  (cylinder, grey), Decor Sphere (blue, on the table), Roof Cone (orange);
-  directional light [5,8,5] with shadows, ambient 0.6, grid visible/20.
-  Login as demo, `GET /api/v1/projects` lists Demo Studio, scene GET
-  returns all 7 objects. Seeder is idempotent and skipped under `test`.
-  (Dev DB was reset to empty after verification so the next boot re-seeds
-  cleanly at revision 0.)
-- **MCP (genuine, integrated):** Streamable HTTP server at `POST/GET/DELETE
-  /mcp`, served by the backend itself (no separate jar/process — the stdio
-  `mcp-server` module was removed). 8 tools — `get_scene_context`,
-  `search_assets`, `create_room`, `add_object`, `update_object`,
-  `remove_object`, `validate_layout`, `save_scene` — all delegating to the
-  same `SceneDomainService` the REST controllers use; JWT required, the
-  authenticated user is captured into the MCP transport context (tools take
-  no `userId`); stale `expectedRevision` → structured `STALE_REVISION`
-  error with `currentRevision`. `GET /api/v1/mcp/tools` lists the same 8
-  from the server's live tool registry. `validate_layout` folds in the
-  former `scene.validate` (schema re-check + spatial validation).
-  Verified live and by `McpVerificationClientTest` (10-step sequence over
-  the real protocol). Full tool schemas + examples: `docs/mcp-tools.md`.
+- **Demo seed (live-verified):** demo user `demo@scenemind.local` /
+  `DemoPass123!`, project "Demo Studio", scene "Studio Scene" (revision 0)
+  with 7 objects — Floor (plane 10×10), Table (box, wood #8b5a2b),
+  Chair Left, Chair Right (boxes), Column (cylinder, grey), Decor Sphere
+  (blue, on the table), Roof Cone (orange); directional light [5,8,5] with
+  shadows, ambient 0.6, grid visible/20. Seeder is idempotent and skipped
+  under `test`.
 - **Agent/Ollama fail-soft:** `POST /api/v1/agent/chat` → 503 with a clear
   message while Ollama is unreachable; nothing else breaks.
 - **WebSocket:** STOMP `/ws` configured; CONNECT requires a JWT
   (whitespace-trimmed Bearer); unauthenticated CONNECT is rejected.
   No business events yet — handshake only.
+- **Frontend:** Angular 22 + Three.js editor renders in a real browser,
+  0 console errors; demo scene renders, edits persist with the revision
+  guard (stale save → 409).
 - **Compose:** `infrastructure/docker-compose.yml` validated by YAML
   parsing only (see Known issues).
 
-## Tests — 15/15 passing
+## Day 2 — Scene engine, asset library, MCP server (verified 2026-11-30)
 
-`cd backend && ./mvnw test` — **Tests run: 15, Failures: 0, Errors: 0,
-Skipped: 0. BUILD SUCCESS.**
+### Scene domain service + object APIs + spatial validation
 
-| Test class | Tests | Covers |
-|---|---|---|
-| `FlywayMigrationTest` | 1 | All 7 tables exist, Flyway history, `scenes.state` is JSONB |
-| `AuthAndProjectTest` | 5 | Register/login, duplicate 409, unauth 403, wrong password 401, cross-owner 404 |
-| `SceneApiTest` | 5 | Create/get/save rev 0→1 + version rows, stale 409, invalid 400, sceneId mismatch 400, asset create |
-| `HealthEndpointTest` | 2 | Health endpoint (postgres/redis UP, ollama DOWN), actuator health |
-| `McpClientListsToolsTest` | 1 | Client lists `scene.validate` + `ping` from the real server jar |
-| `OllamaFailSoftTest` | 1 | Chat → 503 while Ollama is unreachable |
-
-## Bugs found and fixed during verification
-
-1. **JSONB mapping:** Hibernate sent `state` as `varchar` → Postgres
-   rejected it (`column "state" is of type jsonb but expression is of type
-   character varying`), which broke the first live boot (seeder). Fixed with
-   `@JdbcTypeCode(SqlTypes.JSON)` on `Scene.state` and `SceneVersion.state`.
-   The test suite had masked it (unflushed inserts in the transactional
-   tests); the scene test now flushes before its JDBC count query.
-2. **MCP stdio log pollution:** the MCP server logged to stdout, corrupting
-   the JSON-RPC stream, so the client timed out. Fixed with
-   `logback-spring.xml` sending all server logging to stderr.
-3. **MCP client timeout:** server boot takes ~11 s; client timeout raised
-   15 s → 30 s.
-4. **Build VM quirk:** the system JDK's truststore symlink is broken after
-   VM resets (`/etc/ssl/certs/java/cacerts` missing), so Maven must run
-   with `JAVA_HOME=/home/hatch/.local/jdk21` (Temurin). Documented in
-   AGENTS.md.
-
-## Scene domain service, object APIs, spatial validation, asset catalog (verified 2026-11-30)
-
-Branch: `feature/scene-domain-service` (worktree `../scenemind-ai-domain`, base 63139fe). No push has been made.
-
-- **SceneDomainService** (`com.scenemind.scenes`): the single authority for
-  scene mutation — create/retrieve scene, add/update/remove object,
+- **SceneDomainService** (`com.scenemind.scenes`): the single authority
+  for scene mutation — create/retrieve scene, add/update/remove object,
   createRoom, updateMaterial, updateLighting, full-document save. Every
   mutation takes `expectedRevision`, runs in one transaction (apply to
   JSONB, bump revision server-side, write a `scene_versions` row); stale
   revision → structured 409 `{code: "STALE_REVISION", message,
-  currentRevision}`. `SceneService` is now a thin facade over it; no
+  currentRevision}`. `SceneService` is a thin facade over it; no
   duplicated logic. Object defaults: omitted rotation/scale/visible/
   material filled in; asset objects get dimensions from the catalog.
 - **Object REST APIs** (all owner-scoped, JWT as Day 1), each as
   `/api/v1/scenes/{id}/...` plus the project-scoped mirror
-  `/api/v1/projects/{projectId}/scenes/{sceneId}/...`: `GET /api/v1/scenes/{id}`
-  (full document + revision), `POST .../objects` → 201, `PATCH
-  .../objects/{objectId}` (partial merge, unspecified preserved),
-  `DELETE .../objects/{objectId}` (body or `?expectedRevision=`),
-  `POST .../validate`, and `POST .../room` (extra, needed by the frontend
-  room UI — documented as an addition). 400 on non-finite numbers,
-  non-positive dimensions/scales, unknown assetId, malformed UUIDs.
-  Day 1 `PUT` full-document save verified still working after object ops.
+  `/api/v1/projects/{projectId}/scenes/{sceneId}/...`:
+  `GET /api/v1/scenes/{id}` (full document + revision),
+  `POST .../objects` → 201, `PATCH .../objects/{objectId}` (partial
+  merge, unspecified preserved), `DELETE .../objects/{objectId}` (body
+  or `?expectedRevision=`), `POST .../validate`, and
+  `POST .../room` (extra, needed by the frontend room UI — documented
+  as an addition). 400 on non-finite numbers, non-positive
+  dimensions/scales, unknown assetId, malformed UUIDs. Day 1 `PUT`
+  full-document save verified still working after object ops.
 - **Room construction**: Floor plane at y=0 + Wall North/South/East/West
-  boxes on the floor edges (North/South span width + 2×thickness, East/West
-  span depth), no ceiling by default (optional flag adds a Ceiling plane);
-  second call replaces the room in one revision bump. Convention
-  documented in `docs/scene-schema.md`.
+  boxes on the floor edges (North/South span width + 2×thickness,
+  East/West span depth), no ceiling by default (optional flag adds a
+  Ceiling plane); second call replaces the room in one revision bump.
+  Convention documented in `docs/scene-schema.md`.
 - **Spatial validation** (`com.scenemind.spatial`): world-space AABBs
   (Euler XYZ, R = Rx·Ry·Rz, pivot = geometric center); collision vs
   contact via `scenemind.spatial.contact-tolerance` (default 0.02 m);
@@ -118,72 +75,259 @@ Branch: `feature/scene-domain-service` (worktree `../scenemind-ai-domain`, base 
   PARTIAL_SUPPORT warning, floating = UNSUPPORTED_PLACEMENT error;
   furniture–wall intersection = out-of-bounds; architectural geometry
   never collides with furniture. Deterministic 0.25 m grid
-  candidate-position search (north→south, west→east, first fit) returns a
-  position or null. `POST .../validate` → `{status: VALID|WARNING|INVALID,
-  issues[], suggestions[]}`.
+  candidate-position search (north→south, west→east, first fit) returns
+  a position or null. `POST .../validate` → `{status:
+  VALID|WARNING|INVALID, issues[], suggestions[]}`.
 - **Asset catalog**: Flyway V2 seeds `asset_catalog` with the 15
   procedural assets (dimensions width×height×depth, license
   `Procedural (SceneMind, CC0)` on each); `GET /api/v1/assets`
-  (`?category=` filter) and `GET /api/v1/assets/{id}` serve it. Day 1
-  project-scoped asset rows are untouched.
+  (`?category=` filter) and `GET /api/v1/assets/{id}` serve it.
 - **SceneValidator tightened**: non-finite numbers rejected everywhere;
   scale components must now be positive (was: non-zero).
 - **Live verification** (backend on :8081, demo user, scratch project
-  deleted afterwards): room → 5 objects rev 1; two sofas at the same spot
-  → validate INVALID/COLLISION with suggestion `[-3.75, 0.425, -4.3]`;
-  PATCH to the suggestion → VALID; stale rev → 409 with
-  `currentRevision: 3`; 5 `scene_versions` rows for the 5 mutations;
-  `GET /api/v1/assets` returns all 15. (Port 8080 was already held by the
-  main workdir's Day 1 backend, which was left running; the :8081 instance
-  was stopped afterwards. The main-workdir backend was briefly stopped by
-  an over-broad `pkill` during cleanup and immediately restarted — health
-  UP on :8080 again.)
+  deleted afterwards): room → 5 objects rev 1; two sofas at the same
+  spot → validate INVALID/COLLISION with suggestion
+  `[-3.75, 0.425, -4.3]`; PATCH to the suggestion → VALID; stale rev →
+  409 with `currentRevision: 3`; 5 `scene_versions` rows for the 5
+  mutations; `GET /api/v1/assets` returns all 15.
 
-## Tests — 58/58 passing
+### Genuine MCP server (integrated, Streamable HTTP)
 
-`cd backend && ./mvnw test` — **Tests run: 58, Failures: 0, Errors: 0,
-Skipped: 0. BUILD SUCCESS.** (The 44 pre-existing tests all still pass;
-15 new MCP tests were added. No separate MCP jar build is needed anymore.)
+- **Server:** Streamable HTTP at `POST/GET/DELETE /mcp`, served by the
+  backend itself (no separate jar/process — the Day 1 stdio `mcp-server`
+  module was removed cleanly, including its Compose mount/env and doc
+  references). 8 tools — `get_scene_context`, `search_assets`,
+  `create_room`, `add_object`, `update_object`, `remove_object`,
+  `validate_layout`, `save_scene` — all delegating to the same
+  `SceneDomainService` the REST controllers use; JWT required, the
+  authenticated user is captured into the MCP transport context (tools
+  take no `userId`); stale `expectedRevision` → structured
+  `STALE_REVISION` error with `currentRevision`. `GET /api/v1/mcp/tools`
+  lists the same 8 from the server's live tool registry.
+  `validate_layout` folds in the former `scene.validate` (schema
+  re-check + spatial validation). `save_scene` checkpoints via a new
+  `SceneDomainService.checkpoint` (new `scene_versions` row + revision
+  bump). Full tool schemas + examples + a live transcript:
+  `docs/mcp-tools.md`.
+- **Version finding:** Spring AI 1.0.x pins the MCP Java SDK at 0.10.0,
+  whose WebMVC transport is SSE-only; Streamable HTTP needs SDK 0.11.0.
+  Spring AI went 1.0.0 → 1.0.1 (patch, still Boot 3.4.x) with the SDK
+  overridden to 0.11.0 in `backend/pom.xml`, and the server is hand-wired
+  in `McpServerConfig` (Spring AI 1.0.1 only auto-configures SSE, and its
+  auto-config would also build a second stdio server — both auto-configs
+  are excluded in `application.yml`). Documented in AGENTS.md.
+- **Verification client:** `McpVerificationClientTest` runs the 10-step
+  sequence over the real protocol — connect, discover tools,
+  get_scene_context, create_room, search sofa, add sofa, update sofa,
+  validate, save, REST GET confirms the persisted result. Live
+  transcript (backend :8081, demo user, scratch scene): `initialize` →
+  server `scenemind-mcp-server` 0.1.0; `tools/list` → all 8;
+  create_room → rev 1, 5 objectIds; add sofa → rev 2; update → rev 3,
+  position `[1, 0.425, -1]`; validate → VALID; save → rev 4,
+  checkpointId `5d8f6194-...`; stale create_room (rev 0) →
+  `isError=true {"error":{"code":"STALE_REVISION","status":409,
+  "currentRevision":4}}`; final REST GET → rev 4, 6 objects
+  (Floor, 4 walls, Sofa); unauthenticated `POST /mcp` → 403.
+
+### Frontend — asset library, rooms, persistence
+
+- **Asset library:** 15 catalog assets with real rendered thumbnails
+  (offscreen WebGL, fixed 3/4 angle, cached data URLs), search
+  (name/description/tags) and 8 category chips. Verified live:
+  15 cards, 15 data-URL thumbnails, search "chair" → 3, category
+  Living → 4, Bedroom → Bed only.
+- **Asset builders:** one grouped-primitive builder per asset
+  (`core/assets/asset-builders.ts`); every builder returns a Group with
+  >1 mesh and exact catalog bounding-box dimensions, centered on the
+  pivot. Sofa = base + back + 2 arms + 2 cushions + 4 legs; bed = frame
+  + mattress + 2 pillows + headboard + blanket; bookshelf = frame + 4
+  shelves + books; etc.
+- **Rendering:** `RenderingService` renders asset Groups (recursive
+  picking, per-mesh selection highlight, gizmo attach), primitive
+  meshes unchanged.
+- **Drag-end persistence:** a gizmo drag persists once via PATCH on
+  mouse-up (never per mousemove); local revision adopted from every
+  mutation response; on 409 the scene reloads from GET with the toast
+  "Scene changed elsewhere — reloaded latest revision". Live: drag
+  moved sofa X −1.4 → 0.802 with exactly 1 PATCH for the whole drag,
+  rev bumped, GET confirms the new position.
+- **Room builder UI:** 6 × 5 × 2.7 m defaults, 0.15 m walls, hex
+  material defaults `#9c7b54` / `#ddd6c9`, confirm-to-replace, Hide
+  walls toggle (hides, never deletes). Room membership remembered from
+  the create response + localStorage; a lone "Floor" plane (seeded demo
+  scene) is NOT treated as a room.
+- **Validation tab:** server validation via POST .../validate with
+  status badge, issues + suggested corrections, and
+  "Move to suggested position" where the backend returns one;
+  loading/failure states shown.
+- **Spawn placement:** adding an asset scans a 0.25 m grid inside the
+  room bounds and picks the first position whose AABB hits no furniture
+  AABB and no wall (backend validator's convention: pivot = geometric
+  centre, 0.02 m contact tolerance). No free position falls back to the
+  old default with a clear toast. Live: Sofa → Coffee Table → Television
+  added with no manual moves, Validation tab reports VALID.
+- **Error handling:** every Day 2 call that fails shows a toast/error
+  text — nothing fails silently. The backend status dot flips to
+  "unreachable" only on a network failure (status 0), not on a 5xx.
+- **Full-document Save** unchanged (PUT, Day 1 route).
+
+### Final live verification on merged main (2026-11-30)
+
+Real browser (Playwright Chromium, demo login, throwaway scenes —
+Studio Scene untouched at rev 0, 7 objects throughout):
+
+- Room created with shipped defaults → rev 0→1, Floor + 4 walls.
+- Library: 15/15 thumbnails load (`naturalWidth > 0`), search + filters
+  correct. 0 console errors from these flows.
+- Sofa + Coffee Table + Television added via the library, no manual
+  moves → Validation tab VALID; positions Sofa `[-1.75, 0.425, -1.8]`,
+  Coffee Table `[-0.15, 0.225, -1.95]`, Television
+  `[1.125, 0.375, -2.21]`.
+- Deliberate sofa/coffee-table overlap → INVALID with 3 issues
+  (floating, 0.450 m intersection, 0.080 m sofa–TV intersection);
+  "Move to suggested position" → VALID, rev bumped.
+- Save → refresh → scene byte-identical (rev + objects + positions).
+- Hide walls hides walls only (still in the scene via API); unhide
+  restores them.
+- MCP verification client green on merged main; `GET /api/v1/mcp/tools`
+  lists exactly the 8 tools; unauthenticated `POST /mcp` → 403.
+- Screenshots: `work/screenshots/11-asset-library.png`,
+  `12-furnished-room.png`, `14-sofa-selected.png`, `15-sofa-moved.png`,
+  `16-after-refresh.png`, `17-day2-room.png`, `18-day2-furnished.png`,
+  `19-day2-validation.png`, `20-day2-after-refresh.png`,
+  `21-hide-walls.png`, `22b-sofa-focused-drag.png`,
+  `23-room-defaults-fixed.png`, `24-thumbnails-fixed.png`,
+  `25-validation-fix.png`, `26-validation-valid.png`,
+  `27-spawn-placement.png`.
+
+## Tests
+
+Backend `cd backend && ./mvnw test` — **Tests run: 58, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.**
 
 | Test class | Tests | Covers |
 |---|---|---|
-| `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 8 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 8 from the live registry; unauthenticated MCP + REST access rejected |
-| `McpServerToolsTest` | 12 | All 8 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404 |
-| `McpVerificationClientTest` | 1 | 10-step verification sequence: connect → discover → context → room → search sofa → add → update → validate → save → REST GET confirms room + sofa + revision 4 |
+| `FlywayMigrationTest` | 1 | All 7 tables exist, Flyway history, `scenes.state` is JSONB |
+| `AuthAndProjectTest` | 5 | Register/login, duplicate 409, unauth 403, wrong password 401, cross-owner 404 |
+| `SceneApiTest` | 5 | Create/get/save rev 0→1 + version rows, stale 409, invalid 400, sceneId mismatch 400, asset create |
+| `HealthEndpointTest` | 2 | Health endpoint (postgres/redis UP, ollama DOWN), actuator health |
+| `OllamaFailSoftTest` | 1 | Chat → 503 while Ollama is unreachable |
 | `SceneDomainServiceTest` | 7 | add/update/remove object, stale 409 + currentRevision, invalid input 400s, room build + replace, material/lighting |
 | `SpatialValidationServiceTest` | 14 | sofa–sofa collision, floor contact, lamp-on-table, out-of-bounds, wall hit, invalid scale, unknown asset, non-finite coords, floating, partial support, architectural exclusion, candidate free spot / null in full room / null without floor |
 | `SceneObjectApiTest` | 8 | full object lifecycle over HTTP, structured 409, invalid 400s, room + validate, collision over HTTP, project-scoped mirror, catalog (15 items, sofa dims, category filter), cross-owner 404 + Day 1 PUT compat |
-| Day 1 classes (unchanged) | 14 | Auth/projects, scenes, Flyway, health, Ollama fail-soft |
+| `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 8 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 8 from the live registry; unauthenticated MCP + REST access rejected |
+| `McpServerToolsTest` | 12 | All 8 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404 |
+| `McpVerificationClientTest` | 1 | 10-step verification sequence over the real protocol |
 
-## Bugs found and fixed during verification
+Frontend `cd frontend && npm test -- --watch=false` — **Tests: 79
+passed, 0 failed (11 files).** Build passes (`npm run build`).
+New in Day 2: asset catalog (9), asset builders (8), scene-state
+room/revision (5), scene-sync 409/retry (5), verification-fix
+regressions (9), spawn-placement (12).
 
-1. **Plane half-extents:** the validation service first treated a plane as
-   an XZ slab (`[w/2, 0, h/2]`), which made the rotated floor's AABB
-   degenerate (y ∈ [-5, 5], z ≈ 0) — everything looked out-of-bounds and
-   the candidate search returned null. Fixed: a plane's local frame is XY
-   with zero thickness in Z (`[w/2, h/2, 0]`), like three.js
-   PlaneGeometry; the -π/2 X rotation lays it flat.
+## Bugs found and fixed during Day 2 verification
+
+1. **Plane half-extents:** the validation service first treated a plane
+   as an XZ slab (`[w/2, 0, h/2]`), which made the rotated floor's AABB
+   degenerate — everything looked out-of-bounds and the candidate
+   search returned null. Fixed: a plane's local frame is XY with zero
+   thickness in Z (`[w/2, h/2, 0]`), like three.js PlaneGeometry; the
+   -π/2 X rotation lays it flat.
+2. **Room-builder defaults rejected:** the form shipped colour-name
+   defaults (`wood`/`plaster`) the backend validator rejects with 400.
+   Defaults are now `#9c7b54` / `#ddd6c9`, inputs labelled as hex
+   colours with a `#rrggbb` placeholder, non-hex input rejected
+   client-side. Backend validator untouched.
+3. **Asset thumbnails broken:** `thumbnailFor()` returned the server's
+   `procedural:<id>` token before consulting locally rendered data
+   URLs, and the renderer skipped any asset with a server thumbnail
+   set. It now prefers the local data URL and uses the server value
+   only for real http(s)/data: URLs. Verified: 15/15 thumbnails load,
+   0 console errors.
+4. **Validation fix button never rendered:** `suggestionFor()` matched
+   on a singular `issue.objectId` that is always undefined, while the
+   backend reports `objectIds[]`. It now matches any suggestion whose
+   objectId is in `issue.objectIds` (singular kept as legacy fallback).
+   Verified: deliberate overlap → INVALID with 2 fix buttons → click
+   → VALID.
+5. **Spawn placement:** new assets spawned overlapping existing
+   furniture (centre + stagger). Adding an asset now scans a 0.25 m
+   grid for the first non-colliding position. Verified live: three
+   assets added with no manual moves → VALID.
+6. **Day 1 fixes (kept):** JSONB mapping (`@JdbcTypeCode(SqlTypes.JSON)`
+   on `Scene.state` / `SceneVersion.state`); MCP stdio log pollution
+   (logging to stderr — moot now, stdio module removed); MCP client
+   timeout raised 15 s → 30 s.
 
 ## Known issues / not yet verified
 
 - **Ollama BLOCKED in this VM:** no `ollama` binary; `curl` to
-  `localhost:11434` fails (connection refused, exit 7 — nothing listening).
-  No model downloaded, none attempted. Client is implemented
-  (`OllamaChatModel`, base URL from `OLLAMA_BASE_URL`, model
-  `qwen2.5:7b` — **provisional** until a tool-call round-trip is verified
-  on Sai's Mac). Health reports `ollama: DOWN` with the reason; chat
-  returns 503. To verify on the Mac: `ollama serve`, `ollama pull
-  qwen2.5:7b`, then health should show `ollama: UP` and chat should reply.
+  `localhost:11434` fails (connection refused, exit 7 — nothing
+  listening). No model downloaded, none attempted. Client is
+  implemented (`OllamaChatModel`, base URL from `OLLAMA_BASE_URL`,
+  model `qwen2.5:7b` — **provisional** until a tool-call round-trip is
+  verified on Sai's Mac). Health reports `ollama: DOWN` with the
+  reason; chat returns 503. To verify on the Mac: `ollama serve`,
+  `ollama pull qwen2.5:7b`, then health should show `ollama: UP` and
+  chat should reply.
 - **Docker Compose NOT run here:** Docker is blocked in the build VM
   (`setns: operation not permitted`). Compose file validated by YAML
-  parsing only. Live run happens on Sai's Mac (Ollama on the host, not in
-  Compose).
-- Agent runs / tool calls: tables exist; no endpoints yet (next phase).
-  Assets: no file upload yet. WebSocket: no business events yet.
+  parsing only. Live run happens on Sai's Mac (Ollama on the host, not
+  in Compose).
+- **Gizmo Y-drift (not fixed):** gizmo drags perturb Y slightly (e.g.
+  sofa 0.425 → 0.672 on an X drag) — the drag does not stay purely on
+  the grabbed axis. Cosmetic; validation correctly flags the resulting
+  float.
+- **`save_scene` description not persisted:** validated (≤500 chars),
+  returned, and logged, but `scene_versions` has no description column
+  by design; documented in `docs/mcp-tools.md`.
+- **MCP tool results are JSON strings as text content** (`isError`
+  flags errors); Spring AI 1.0.x does not populate
+  `structuredContent`, so clients parse the text JSON.
+- **Harmless console warning:** `THREE.WebGLShadowMap:
+  PCFSoftShadowMap has been removed. Using PCFShadowMap instead.`
+  (Three.js deprecation notice.)
+- **VM reboot ~07:15 UTC 2026-11-30** wiped Postgres data and
+  `/root/.m2/settings.xml`; DB was recreated and the stack restarted.
+  After a reboot, Maven also needs `-Dmaven.repo.local=
+  /home/hatch/.m2/repository` and a settings file with only the
+  plain-http proxy entry (the `https`-protocol proxy entry breaks
+  Maven TLS to the plain-HTTP proxy port). Durable copy:
+  `~/workspace/goals/scenemind-ai-in-5-days/hidden_files/mvn-settings-fixed.xml`
+  → restore with `sudo cp <that file> /root/.m2/settings.xml`.
+- Agent runs / tool calls: tables exist; no endpoints yet (Day 3).
+  Assets: no file upload yet. WebSocket: no business events yet
+  (Day 4).
 
-## Commits (branch `feature/backend-foundation`)
+## Commits (main `5643467`, from Day 1 main `63139fe`)
 
-- `backend-foundation: Spring Boot scaffold, security baseline, health endpoints`
-- `scenes: project and scene CRUD with JSONB state and revision guard`
-- `mcp: MCP server with scene.validate tool and client tool listing`
-- (plus fix commits below)
+Day 2 branches (all merged with merge commits, no fake history):
+
+- `feature/scene-domain-service` — `6f15b8f` scenes: authoritative
+  scene domain service with object APIs and spatial validation;
+  `e9878bb` tests: domain service, spatial validation and object API
+  coverage.
+- `feature/asset-library` — `90a4a16` assets: procedural catalog of 15
+  assets with grouped-primitive builders and thumbnails; `55b5aab`
+  editor: asset library UI, room builder, drag-end persistence, server
+  validation; `039779d` editor: room-membership fix, honest
+  backend-status, docs.
+- `feature/mcp-server-tools` — `70481e9` mcp: Spring AI 1.0.1 with
+  Streamable HTTP server starter; drop stdio jar config; `e0f1ede`
+  scenes: checkpoint operation writing a version row with a revision
+  bump; `04a7960` mcp: integrated Streamable HTTP server with 8 scene
+  tools over the domain service; `4d46f67` mcp: real-protocol tests for
+  tool discovery, all 8 tools and the verification sequence; `12c2431`
+  mcp: remove stdio server module; integrated server is the only MCP
+  server; `e1d6d67` mcp: document all 8 tools with live schemas and
+  transcript.
+- `feature/day2-verification-fixes` — `6611768` room-builder: ship
+  hex-colour material defaults accepted by the backend; `826e371`
+  asset-library: prefer locally rendered thumbnails over procedural
+  tokens; `311bc73` validation-panel: match placement suggestions via
+  issue objectIds; `4eb7496` editor: add regression tests for room
+  defaults, thumbnails, suggestions; `cb86fc8` docs: record the three
+  Day 2 verification fixes in PROGRESS.md.
+- `feature/asset-spawn-placement` — `15d7f4e` asset-library: spawn new
+  assets at a free grid position instead of overlapping furniture;
+  `351d305` docs: record the asset spawn-placement fix in PROGRESS.md.

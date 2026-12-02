@@ -23,6 +23,11 @@ import { ThumbnailService } from '../../core/services/thumbnail.service';
  * works before the endpoint lands. Thumbnails are rendered offscreen
  * from the real geometry — never placeholder grey boxes.
  */
+/** True only for a loadable thumbnail URL — http(s) or an inline data URL. */
+export function isRealThumbnailUrl(value: string | null | undefined): value is string {
+  return !!value && (value.startsWith('http://') || value.startsWith('https://') || value.startsWith('data:'));
+}
+
 @Component({
   selector: 'app-asset-library',
   imports: [FormsModule],
@@ -160,10 +165,12 @@ export class AssetLibraryComponent implements OnInit {
     return formatDimensions(asset);
   }
 
-  /** Server thumbnail if one was supplied, else the locally rendered one. */
+  /** Locally rendered thumbnail first; the server value only when it is a real URL. */
   thumbnailFor(asset: AssetDefinition): string | null {
-    if (asset.thumbnail) return asset.thumbnail;
-    return this.thumbUrls()[asset.id] ?? null;
+    const local = this.thumbUrls()[asset.id];
+    if (local) return local;
+    if (isRealThumbnailUrl(asset.thumbnail)) return asset.thumbnail;
+    return null;
   }
 
   async add(asset: AssetDefinition): Promise<void> {
@@ -180,7 +187,9 @@ export class AssetLibraryComponent implements OnInit {
     const urls: Record<string, string> = {};
     let changed = false;
     for (const asset of this.assets()) {
-      if (asset.thumbnail) continue;
+      // Only skip rendering when the server gave a real, loadable URL.
+      // A "procedural:<id>" token is not a URL and must be rendered locally.
+      if (isRealThumbnailUrl(asset.thumbnail)) continue;
       const url = this.thumbnails.generate(asset.id);
       if (url) {
         urls[asset.id] = url;

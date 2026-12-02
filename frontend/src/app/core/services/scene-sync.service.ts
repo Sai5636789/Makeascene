@@ -8,6 +8,7 @@ import {
 } from './api.service';
 import { newAssetObject, SceneStateService } from './scene-state.service';
 import { AssetDefinition } from '../assets/asset-catalog';
+import { findFreeSpawnPosition } from '../utils/spatial-placement';
 import { SceneObject, Vec3 } from '../models/scene';
 
 export interface Toast {
@@ -16,6 +17,7 @@ export interface Toast {
 }
 
 const STALE_TOAST = 'Scene changed elsewhere — reloaded latest revision';
+const NO_FREE_SPOT_TOAST = 'No free spot found — placed at the default position, check validation';
 
 /**
  * Owns every incremental server mutation (add/patch/delete object, create
@@ -67,9 +69,10 @@ export class SceneSyncService {
   }
 
   /**
-   * Add a catalog asset at a sensible free position: room center with a
-   * small stagger offset when a room exists, otherwise near the origin.
-   * On 409, reloads and retries once.
+   * Add a catalog asset at the first free grid position (no overlap with
+   * existing furniture), falling back to the default position with a
+   * toast when the room is full. On 409, reloads, re-scans against the
+   * reloaded scene, and retries once.
    */
   async addAsset(asset: AssetDefinition): Promise<SceneObject | null> {
     const scene = this.state.scene();
@@ -77,8 +80,7 @@ export class SceneSyncService {
       this.showToast('No scene loaded — cannot add the asset.', 'error');
       return null;
     }
-    const position = this.freePositionFor(asset);
-    const object = newAssetObject(asset, position);
+    const object = newAssetObject(asset, this.spawnPositionFor(asset));
     try {
       const res = await firstValueFrom(
         this.api.addSceneObject(this.sceneId, this.state.revision(), object),
@@ -89,6 +91,9 @@ export class SceneSyncService {
     } catch (err) {
       if (this.isConflict(err)) {
         await this.reloadScene();
+        // The scene may have changed under us: re-scan for a free spot
+        // against the reloaded objects before retrying once.
+        object.position = this.spawnPositionFor(asset);
         try {
           const retry = await firstValueFrom(
             this.api.addSceneObject(this.sceneId, this.state.revision(), object),
@@ -223,8 +228,21 @@ export class SceneSyncService {
     }
   }
 
-  /** Room center with a stagger so consecutive adds do not stack exactly. */
-  private freePositionFor(asset: AssetDefinition): Vec3 {
+  /**
+   * Spawn position for a new asset: the first grid position that does not
+   * collide with existing furniture (or walls). When no free position
+   * exists, the legacy default position, with a toast telling the user
+   * the scene may need a validation check.
+   */
+  private spawnPositionFor(asset: AssetDefinition): Vec3 {
+    const free = findFreeSpawnPosition(asset, this.state.objects(), this.state.roomBounds());
+    if (free) return free;
+    this.showToast(NO_FREE_SPOT_TOAST, 'error');
+    return this.defaultPositionFor(asset);
+  }
+
+  /** Legacy room center with a stagger so consecutive adds do not stack exactly. */
+  private defaultPositionFor(asset: AssetDefinition): Vec3 {
     const bounds = this.state.roomBounds();
     const n = this.state.objectCount();
     const offset = ((n % 5) - 2) * 0.7;

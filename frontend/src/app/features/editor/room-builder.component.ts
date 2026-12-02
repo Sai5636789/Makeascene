@@ -45,11 +45,11 @@ import { SceneSyncService } from '../../core/services/scene-sync.service';
         <label>Wall thickness (m)
           <input type="number" step="0.01" min="0.05" [(ngModel)]="wallThickness" [disabled]="busy()" />
         </label>
-        <label>Floor material
-          <input type="text" [(ngModel)]="floorMaterial" [disabled]="busy()" />
+        <label>Floor material (hex colour, e.g. #9c7b54)
+          <input type="text" [(ngModel)]="floorMaterial" placeholder="#rrggbb" title="A hex colour such as #9c7b54 — colour names are not accepted" [disabled]="busy()" />
         </label>
-        <label>Wall material
-          <input type="text" [(ngModel)]="wallMaterial" [disabled]="busy()" />
+        <label>Wall material (hex colour, e.g. #ddd6c9)
+          <input type="text" [(ngModel)]="wallMaterial" placeholder="#rrggbb" title="A hex colour such as #ddd6c9 — colour names are not accepted" [disabled]="busy()" />
         </label>
       </div>
 
@@ -106,8 +106,8 @@ export class RoomBuilderComponent {
   readonly depth = signal(5);
   readonly height = signal(2.7);
   readonly wallThickness = signal(0.15);
-  readonly floorMaterial = signal('wood');
-  readonly wallMaterial = signal('plaster');
+  readonly floorMaterial = signal('#9c7b54');
+  readonly wallMaterial = signal('#ddd6c9');
   readonly busy = signal(false);
   readonly error = signal<string | null>(null);
   readonly confirmReplace = signal(false);
@@ -136,11 +136,15 @@ export class RoomBuilderComponent {
       depth: Number(this.depth()),
       height: Number(this.height()),
       wallThickness: Number(this.wallThickness()),
-      floorMaterial: this.floorMaterial().trim() || 'wood',
-      wallMaterial: this.wallMaterial().trim() || 'plaster',
+      floorMaterial: this.floorMaterial().trim() || '#9c7b54',
+      wallMaterial: this.wallMaterial().trim() || '#ddd6c9',
     };
     if (![req.width, req.depth, req.height, req.wallThickness].every((v) => Number.isFinite(v) && v > 0)) {
       this.error.set('Width, depth, height, and wall thickness must be positive numbers.');
+      return;
+    }
+    if (!/^#[0-9a-fA-F]{6}$/.test(req.floorMaterial) || !/^#[0-9a-fA-F]{6}$/.test(req.wallMaterial)) {
+      this.error.set('Floor and wall materials must be hex colours such as #9c7b54 — colour names are not accepted.');
       return;
     }
     this.busy.set(true);

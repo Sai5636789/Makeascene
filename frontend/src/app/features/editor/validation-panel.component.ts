@@ -142,15 +142,19 @@ export class ValidationPanelComponent {
     }
   }
 
-  /** The placement suggestion for an issue, if the backend returned one for its object. */
+  /** The placement suggestion for an issue, if the backend returned one for any of its objects. */
   suggestionFor(issue: ValidationIssueDto): { objectId: string; position: [number, number, number] } | null {
     const result = this.serverResult();
-    if (!result || !issue.objectId) return null;
-    const suggestion = result.suggestions.find((s) => s.objectId === issue.objectId);
-    if (!suggestion) return null;
+    if (!result) return null;
+    // The backend reports the involved objects as an objectIds[] array;
+    // a singular issue.objectId is only a legacy fallback and is usually absent.
+    const involved = issue.objectIds?.length ? issue.objectIds : issue.objectId ? [issue.objectId] : [];
+    if (involved.length === 0) return null;
+    const suggestion = result.suggestions.find((s) => s.objectId !== undefined && involved.includes(s.objectId));
+    if (!suggestion || !suggestion.objectId) return null;
     const position = suggestion.position ?? suggestion.suggestedPosition;
     if (!position) return null;
-    return { objectId: issue.objectId, position };
+    return { objectId: suggestion.objectId, position };
   }
 
   async applySuggestion(suggestion: { objectId: string; position: [number, number, number] }): Promise<void> {
