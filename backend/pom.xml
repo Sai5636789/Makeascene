@@ -28,6 +28,27 @@
         <type>pom</type>
         <scope>import</scope>
       </dependency>
+      <!-- Spring AI 1.0.x pins the MCP Java SDK at 0.10.0, whose WebMVC
+           transport is SSE-only. The Streamable HTTP server transport
+           (WebMvcStreamableServerTransportProvider) needs SDK 0.11.0, so the
+           SDK is overridden here while Spring AI stays on the 1.0.x line
+           (Boot 3.4.x). Verified by the MCP integration tests: server boot,
+           tool discovery and tool calls all run against 0.11.0. -->
+      <dependency>
+        <groupId>io.modelcontextprotocol.sdk</groupId>
+        <artifactId>mcp</artifactId>
+        <version>0.11.0</version>
+      </dependency>
+      <dependency>
+        <groupId>io.modelcontextprotocol.sdk</groupId>
+        <artifactId>mcp-spring-webmvc</artifactId>
+        <version>0.11.0</version>
+      </dependency>
+      <dependency>
+        <groupId>io.modelcontextprotocol.sdk</groupId>
+        <artifactId>mcp-spring-webflux</artifactId>
+        <version>0.11.0</version>
+      </dependency>
     </dependencies>
   </dependencyManagement>
   <dependencies>
