@@ -30,10 +30,19 @@ Branch: `feature/backend-foundation`. No push has been made.
   returns all 7 objects. Seeder is idempotent and skipped under `test`.
   (Dev DB was reset to empty after verification so the next boot re-seeds
   cleanly at revision 0.)
-- **MCP (genuine):** `mcp-server` jar boots over stdio; manual JSON-RPC
-  check returned `tools/list` with `ping` and `scene.validate`;
-  `GET /api/v1/mcp/tools` (live, authenticated) lists both tools.
-  The client-lists-tools test proves the round-trip.
+- **MCP (genuine, integrated):** Streamable HTTP server at `POST/GET/DELETE
+  /mcp`, served by the backend itself (no separate jar/process — the stdio
+  `mcp-server` module was removed). 8 tools — `get_scene_context`,
+  `search_assets`, `create_room`, `add_object`, `update_object`,
+  `remove_object`, `validate_layout`, `save_scene` — all delegating to the
+  same `SceneDomainService` the REST controllers use; JWT required, the
+  authenticated user is captured into the MCP transport context (tools take
+  no `userId`); stale `expectedRevision` → structured `STALE_REVISION`
+  error with `currentRevision`. `GET /api/v1/mcp/tools` lists the same 8
+  from the server's live tool registry. `validate_layout` folds in the
+  former `scene.validate` (schema re-check + spatial validation).
+  Verified live and by `McpVerificationClientTest` (10-step sequence over
+  the real protocol). Full tool schemas + examples: `docs/mcp-tools.md`.
 - **Agent/Ollama fail-soft:** `POST /api/v1/agent/chat` → 503 with a clear
   message while Ollama is unreachable; nothing else breaks.
 - **WebSocket:** STOMP `/ws` configured; CONNECT requires a JWT
@@ -130,20 +139,21 @@ Branch: `feature/scene-domain-service` (worktree `../scenemind-ai-domain`, base 
   an over-broad `pkill` during cleanup and immediately restarted — health
   UP on :8080 again.)
 
-## Tests — 44/44 passing
+## Tests — 58/58 passing
 
-`cd backend && ./mvnw test` — **Tests run: 44, Failures: 0, Errors: 0,
-Skipped: 0. BUILD SUCCESS.** (Note: a fresh worktree needs the MCP jar
-built first — `cd mcp-server && ./mvnw package -DskipTests` — otherwise
-`McpClientListsToolsTest` errors 503; that is pre-existing, not a code
-failure.)
+`cd backend && ./mvnw test` — **Tests run: 58, Failures: 0, Errors: 0,
+Skipped: 0. BUILD SUCCESS.** (The 44 pre-existing tests all still pass;
+15 new MCP tests were added. No separate MCP jar build is needed anymore.)
 
 | Test class | Tests | Covers |
 |---|---|---|
+| `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 8 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 8 from the live registry; unauthenticated MCP + REST access rejected |
+| `McpServerToolsTest` | 12 | All 8 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404 |
+| `McpVerificationClientTest` | 1 | 10-step verification sequence: connect → discover → context → room → search sofa → add → update → validate → save → REST GET confirms room + sofa + revision 4 |
 | `SceneDomainServiceTest` | 7 | add/update/remove object, stale 409 + currentRevision, invalid input 400s, room build + replace, material/lighting |
 | `SpatialValidationServiceTest` | 14 | sofa–sofa collision, floor contact, lamp-on-table, out-of-bounds, wall hit, invalid scale, unknown asset, non-finite coords, floating, partial support, architectural exclusion, candidate free spot / null in full room / null without floor |
 | `SceneObjectApiTest` | 8 | full object lifecycle over HTTP, structured 409, invalid 400s, room + validate, collision over HTTP, project-scoped mirror, catalog (15 items, sofa dims, category filter), cross-owner 404 + Day 1 PUT compat |
-| Day 1 classes (unchanged) | 15 | Auth/projects, scenes, Flyway, health, MCP tools, Ollama fail-soft |
+| Day 1 classes (unchanged) | 14 | Auth/projects, scenes, Flyway, health, Ollama fail-soft |
 
 ## Bugs found and fixed during verification
 
@@ -167,7 +177,7 @@ failure.)
 - **Docker Compose NOT run here:** Docker is blocked in the build VM
   (`setns: operation not permitted`). Compose file validated by YAML
   parsing only. Live run happens on Sai's Mac (Ollama on the host, not in
-  Compose; MCP jar must be built first — see README).
+  Compose).
 - Agent runs / tool calls: tables exist; no endpoints yet (next phase).
   Assets: no file upload yet. WebSocket: no business events yet.
 

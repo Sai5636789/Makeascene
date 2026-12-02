@@ -1,36 +1,40 @@
 package com.scenemind.mcp;
-import io.modelcontextprotocol.client.McpClient;
-import io.modelcontextprotocol.client.McpSyncClient;
-import io.modelcontextprotocol.client.transport.ServerParameters;
-import io.modelcontextprotocol.client.transport.StdioClientTransport;
-import io.modelcontextprotocol.spec.McpSchema;
-import org.springframework.beans.factory.annotation.Value;
-import org.springframework.http.HttpStatus;
+import org.springframework.ai.tool.ToolCallback;
+import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
-import java.io.File;
-import java.time.Duration;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-/** Lazily spawns the built mcp-server jar over stdio and lists the tools it exposes. Created on demand so a missing jar never breaks boot. */
+
+/**
+ * Lists the tools the integrated MCP server actually serves, read from the
+ * live tool registry that backs the {@code /mcp} endpoint — not a hardcoded
+ * list. The same {@link ToolCallbackProvider} is what
+ * {@link McpServerConfig} hands to the MCP server, so this listing and the
+ * {@code tools/list} response can never drift apart.
+ */
 @Service
 public class McpService {
-  private final String serverJar;
-  public McpService(@Value("${scenemind.mcp.server-jar}") String serverJar) { this.serverJar = serverJar; }
+  private final ToolCallbackProvider provider;
+
+  public McpService(@Qualifier("sceneToolCallbackProvider") ToolCallbackProvider provider) {
+    this.provider = provider;
+  }
+
   public List<Map<String, Object>> listTools() {
-    File jar = new File(serverJar);
-    if (!jar.isFile()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,
-        "MCP server jar not built/found at " + serverJar + " — run: mvn -pl mcp-server package -DskipTests (from the repo root, or ./mvnw package in mcp-server/)");
-    ServerParameters params = ServerParameters.builder(System.getProperty("java.home") + "/bin/java")
-        .args("-Djava.net.preferIPv6Addresses=true", "-jar", jar.getAbsolutePath()).build();
-    StdioClientTransport transport = new StdioClientTransport(params);
-    try (McpSyncClient client = McpClient.sync(transport).requestTimeout(Duration.ofSeconds(30)).build()) {
-      client.initialize();
-      McpSchema.ListToolsResult tools = client.listTools();
-      return tools.tools().stream()
-          .map(t -> Map.<String, Object>of("name", t.name(), "description", t.description() == null ? "" : t.description()))
-          .toList();
-    } catch (ResponseStatusException e) { throw e; }
-    catch (Exception e) { throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP server failed: " + e.getMessage()); }
+    return Arrays.stream(provider.getToolCallbacks())
+        .map(ToolCallback::getToolDefinition)
+        .map(def -> {
+          Map<String, Object> tool = new LinkedHashMap<>();
+          tool.put("name", def.name());
+          tool.put("description", def.description() == null ? "" : def.description());
+          tool.put("inputSchema", def.inputSchema());
+          return tool;
+        })
+        .sorted(Comparator.comparing(t -> (String) t.get("name")))
+        .toList();
   }
 }

@@ -3,6 +3,14 @@ server:
 spring:
   application:
     name: scenemind-backend
+  autoconfigure:
+    exclude:
+      # The MCP server is wired by hand in McpServerConfig (Streamable HTTP
+      # transport at /mcp): Spring AI 1.0.1 only auto-configures the SSE
+      # transport, and its McpServerAutoConfiguration would otherwise also
+      # build a second, stdio-based server.
+      - org.springframework.ai.mcp.server.autoconfigure.McpServerAutoConfiguration
+      - org.springframework.ai.mcp.server.autoconfigure.McpWebMvcServerAutoConfiguration
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://[::1]:5432/scenemind?sslmode=disable}
     username: ${SPRING_DATASOURCE_USERNAME:scenemind}
@@ -48,7 +56,11 @@ scenemind:
     secret: ${JWT_SECRET:dev-only-secret-change-me-in-production-0123456789abcdef}
     ttl-hours: ${JWT_TTL_HOURS:8}
   mcp:
-    server-jar: ${MCP_SERVER_JAR:${user.dir}/../mcp-server/target/scenemind-mcp-server-0.1.0.jar}
+    # Integrated MCP server (Streamable HTTP, POST/GET/DELETE /mcp), served
+    # by the backend itself — see McpServerConfig. No separate server jar.
+    server-name: ${MCP_SERVER_NAME:scenemind-mcp-server}
+    server-version: ${MCP_SERVER_VERSION:0.1.0}
+    endpoint: ${MCP_ENDPOINT:/mcp}
   demo:
     enabled: ${DEMO_SEED_ENABLED:true}
     email: ${DEMO_EMAIL:demo@scenemind.local}

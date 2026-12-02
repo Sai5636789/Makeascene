@@ -1,8 +1,7 @@
 # Scene schema
 
 Authoritative contract: `shared-contracts/scene-schema.json`
-(JSON Schema draft-07; mirrored in `backend/src/main/resources/scene-schema.json`
-and `mcp-server/src/main/resources/scene-schema.json`). The TypeScript mirror is
+(JSON Schema draft-07; mirrored in `backend/src/main/resources/scene-schema.json`). The TypeScript mirror is
 `shared-contracts/scene-schema.ts`. Do not change the wire format without
 changing all three together.
 
@@ -62,7 +61,9 @@ changing all three together.
   `SceneValidator`, networknt json-schema-validator) plus the extra rules
   above (`assetId` required for asset objects, non-zero scale). Failures
   return **400** with the violations listed.
-- The MCP tool `scene.validate` performs the same validation over stdio.
+- The MCP tool `validate_layout` performs the same validation over the
+  MCP endpoint (`POST /mcp`), plus the spatial checks in
+  `docs/mcp-tools.md`.
 
 ## Room construction convention
 
