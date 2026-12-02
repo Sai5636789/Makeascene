@@ -298,3 +298,25 @@ login, throwaway scene — Studio Scene untouched at rev 0, 7 objects):
 - Known issue (not fixed): gizmo drags perturb Y slightly (e.g. sofa
   0.425 → 0.672 on an X drag) — the drag does not stay purely on the
   grabbed axis.
+
+### Spawn-placement fix (branch `feature/asset-spawn-placement`, 2026-11-30)
+
+- New assets spawned overlapping existing furniture (centre + stagger), so the
+  scene was INVALID before the user did anything. Adding an asset now scans a
+  0.25 m grid inside the room bounds (10x10 m around the origin with no room)
+  and picks the first position whose AABB does not intersect any furniture
+  AABB or wall, using the backend validator's convention (pivot = geometric
+  centre, 0.02 m contact tolerance). Floor/Ceiling/Window/Door are excluded
+  from the collision check; walls stay obstacles (backend rejects wall
+  intersection as OUT_OF_BOUNDS). No free position falls back to the old
+  default with the toast "No free spot found — placed at the default
+  position, check validation". 409 reload-and-retry-once kept, re-scanning
+  after the reload. Pure client-side scan, no backend change.
+- Build passes; `npm test -- --watch=false`: 79 passed (11 files), incl. 12
+  new tests (sequential Sofa/Coffee Table/Television spawns collide with
+  nothing; full-room and too-big-asset return the fallback; architectural
+  objects ignored).
+- Real-browser verification still pending (no browser access in this
+  session): drive http://localhost:4200 as demo, create a 6x5 room with
+  shipped defaults, add Sofa then Coffee Table then Television, confirm
+  VALID in the Validation tab with no user moves.
