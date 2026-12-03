@@ -6,6 +6,52 @@ Main: `5643467` (Day 2 complete + verified, 2026-11-30).
 GitHub main is at `5b934409` (Day 1 pushed 2026-11-30 ~02:12 EST, issues
 #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2 has NOT been pushed yet.
 
+## AI agent panel (frontend — built against the agent-run API contract, 2026-11-30)
+
+Branch `feature/agent-panel` (local only, not pushed). The backend
+agent-run endpoints were being built in parallel, so the panel was coded
+against the fixed contract and has not yet been exercised against a live
+backend — real-browser verification is still to come.
+
+- **Agent service** (`frontend/src/app/core/services/agent.service.ts`):
+  `startRun` (POST `/api/v1/scenes/:sceneId/agent-runs` → 202 QUEUED),
+  `getRun`, `cancelRun` (409 when already terminal), `getRunTools`.
+  JWT via the shared auth interceptor, like every other `/api` call;
+  only a network failure (status 0) marks the backend unreachable.
+  Helpers: `isAgentRunTerminal` (COMPLETED / FAILED / CANCELLED /
+  PARTIALLY_COMPLETED), `isOllamaUnavailableError`, `formatDurationMs`
+  ("850 ms" / "12.4 s" / "1m 23s").
+- **Agent panel** (replaces the disabled placeholder in
+  `ai-agent-panel.component.ts`; embedded unchanged in the editor's AI
+  Agent tab): prompt textarea + Send, the 5 verification prompts as
+  clickable chips, status badge with spinner while active
+  (QUEUED / RUNNING / VALIDATING / COMPLETED / FAILED / CANCELLED /
+  PARTIALLY_COMPLETED), tool-call count and duration, final summary,
+  expandable tool-call records (tool name, OK/ERROR, duration,
+  arguments + result as JSON, error text), Cancel while active, Send
+  disabled while a run is active or the prompt is empty. Polls GET run
+  + GET tools every ~2 s while active and stops at a terminal status.
+  On a terminal state the authoritative scene is reloaded once via
+  `SceneSyncService.reloadScene()` (guarded per run id, never twice),
+  so the viewport shows what the agent built.
+- **Honest degraded state:** with Ollama down the run is shown going
+  QUEUED → RUNNING → FAILED with the backend's "Ollama is unavailable"
+  error verbatim, plus the plain explanation ("Ollama isn't running on
+  this machine — start it with `ollama serve` and pull `qwen2.5:7b`,
+  then retry"). No fabricated statuses, no fake tool records.
+- **Tests:** `agent.service.spec.ts` (8: start → QUEUED, poll
+  transitions to COMPLETED, tool list, cancel, cancel 409, FAILED with
+  the Ollama error verbatim, unreachable-marked only on status 0,
+  duration formatting) and `ai-agent-panel.component.spec.ts` (8:
+  five chips, chip fills prompt, send shows QUEUED + disables Send,
+  RUNNING → COMPLETED with summary + one scene reload, tool-record
+  expansion, Ollama-unavailable error shown honestly, cancel →
+  CANCELLED + one reload, empty prompt not sent). Frontend suite:
+  **95 passed, 0 failed (13 files)** — was 79 / 11. Build passes with
+  no budget warnings.
+- **Not yet verified:** no live backend run (agent-run endpoints were
+  still being built in parallel); no real-browser render check yet.
+
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
 - **Backend boots and serves** (port 8080): `GET /api/v1/health` →
