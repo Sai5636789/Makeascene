@@ -22,7 +22,7 @@ import static com.scenemind.mcp.McpTestSupport.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * Happy path, stale-revision and invalid-argument coverage for all 8 MCP
+ * Happy path, stale-revision and invalid-argument coverage for all 9 MCP
  * tools, exercised through a real MCP client over Streamable HTTP against
  * the real server — never through direct Java calls to the tools.
  */
@@ -260,6 +260,45 @@ class McpServerToolsTest {
 
     assertToolError(callRaw(client, "save_scene", Map.of(
         "sceneId", ctx.sceneId(), "description", "stale", "expectedRevision", 1)), "STALE_REVISION");
+  }
+
+  @Test
+  void updateLightingHappyPathAndErrors() throws Exception {
+    JsonNode warm = callOk(client, "update_lighting", Map.of(
+        "sceneId", ctx.sceneId(),
+        "lighting", Map.of(
+            "ambient", Map.of("intensity", 0.9, "color", "#ffd9a0"),
+            "directional", Map.of("intensity", 1.0, "color", "#fff2dd",
+                "position", List.of(5.0, 8.0, 5.0), "castShadow", true)),
+        "expectedRevision", 0));
+    assertEquals(1, warm.path("revision").asInt());
+    assertEquals(0.9, warm.path("lighting").path("ambient").path("intensity").asDouble());
+    assertEquals("#ffd9a0", warm.path("lighting").path("ambient").path("color").asText());
+    assertEquals("#fff2dd", warm.path("lighting").path("directional").path("color").asText());
+
+    // Partial update: only ambient intensity changes; directional is preserved.
+    JsonNode dimmer = callOk(client, "update_lighting", Map.of(
+        "sceneId", ctx.sceneId(),
+        "lighting", Map.of("ambient", Map.of("intensity", 0.4)),
+        "expectedRevision", 1));
+    assertEquals(2, dimmer.path("revision").asInt());
+    assertEquals(0.4, dimmer.path("lighting").path("ambient").path("intensity").asDouble());
+    assertEquals("#ffd9a0", dimmer.path("lighting").path("ambient").path("color").asText(),
+        "ambient color must be preserved when not supplied");
+    assertEquals("#fff2dd", dimmer.path("lighting").path("directional").path("color").asText());
+
+    // Unknown lighting key, empty lighting, stale revision.
+    assertToolError(callRaw(client, "update_lighting", Map.of(
+        "sceneId", ctx.sceneId(),
+        "lighting", Map.of("spot", Map.of("intensity", 1.0)),
+        "expectedRevision", 2)), "INVALID_ARGUMENT");
+    assertToolError(callRaw(client, "update_lighting", Map.of(
+        "sceneId", ctx.sceneId(), "lighting", Map.of(),
+        "expectedRevision", 2)), "INVALID_ARGUMENT");
+    assertToolError(callRaw(client, "update_lighting", Map.of(
+        "sceneId", ctx.sceneId(),
+        "lighting", Map.of("ambient", Map.of("intensity", 0.5)),
+        "expectedRevision", 1)), "STALE_REVISION");
   }
 
   @Test

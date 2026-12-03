@@ -62,7 +62,7 @@ Config is env-driven with dev defaults (`backend/src/main/resources/application.
 - Scenes: `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}` — PUT takes the full scene document; revision starts at 0, +1 per save, stale revision → 409, invalid document → 400
 - Assets: `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only; no file upload yet)
 - Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable
-- MCP: `POST/GET/DELETE /mcp` — Streamable HTTP endpoint serving the 8 scene tools (`get_scene_context`, `search_assets`, `create_room`, `add_object`, `update_object`, `remove_object`, `validate_layout`, `save_scene`), JWT required; `GET /api/v1/mcp/tools` lists the same 8 from the server's live tool registry (see `docs/mcp-tools.md`)
+- MCP: `POST/GET/DELETE /mcp` — Streamable HTTP endpoint serving the 9 scene tools (`get_scene_context`, `search_assets`, `create_room`, `add_object`, `update_object`, `remove_object`, `validate_layout`, `save_scene`, `update_lighting`), JWT required; `GET /api/v1/mcp/tools` lists the same 9 from the server's live tool registry (see `docs/mcp-tools.md`)
 - Health: `GET /api/v1/health` (`{status, postgres, redis, flyway, ollama}`), `GET /actuator/health`
 - WebSocket: STOMP `/ws`, JWT required on CONNECT (`Authorization: Bearer <token>`)
 
