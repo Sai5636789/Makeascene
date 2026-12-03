@@ -155,10 +155,10 @@ const POLL_INTERVAL_MS = 2000;
     h3 { font-size: 13px; margin: 0; }
     .intro { margin: 0; color: var(--sm-text-muted); line-height: 1.4; }
     .suggestions { display: flex; flex-wrap: wrap; gap: 6px; }
-    .chip { padding: 5px 9px; background: var(--sm-surface-3); border: 1px solid var(--sm-border); border-radius: 999px; color: var(--sm-text); cursor: pointer; font-size: 11px; text-align: left; line-height: 1.35; }
+    .chip { padding: 5px 9px; background: var(--sm-surface-3); border: 1px solid var(--sm-border); border-radius: 999px; color: var(--sm-text); cursor: pointer; font-size: 11px; }
     .chip:hover:not(:disabled) { border-color: var(--sm-accent); }
     .chip:disabled { opacity: 0.45; cursor: not-allowed; }
-    .prompt-label { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sm-text-muted); }
+    .prompt-label { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--sm-text-muted); }
     textarea { width: 100%; box-sizing: border-box; padding: 8px; background: var(--sm-bg); border: 1px solid var(--sm-border); border-radius: 5px; color: var(--sm-text); font: inherit; resize: vertical; }
     textarea:disabled { opacity: 0.55; }
     .actions { display: flex; gap: 8px; }
@@ -171,12 +171,12 @@ const POLL_INTERVAL_MS = 2000;
     .muted { color: var(--sm-text-faint); margin: 0; line-height: 1.4; }
     .run { border-top: 1px solid var(--sm-border); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
     .status-line { display: flex; align-items: center; gap: 8px; margin: 0; flex-wrap: wrap; }
-    .badge { font-size: 11px; font-weight: 700; letter-spacing: 0.05em; padding: 2px 7px; border-radius: 3px; background: var(--sm-surface-3); color: var(--sm-text-muted); }
+    .badge { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 3px; background: var(--sm-surface-3); color: var(--sm-text-muted); }
     .badge.active { background: rgba(74, 144, 217, 0.2); color: #bcd8f5; }
     .badge.done { background: rgba(92, 184, 122, 0.2); color: var(--sm-ok); }
     .badge.partial { background: rgba(217, 164, 65, 0.2); color: var(--sm-warn); }
     .badge.failed { background: rgba(217, 106, 95, 0.2); color: var(--sm-danger); }
-    .spinner { width: 12px; height: 12px; border: 2px solid var(--sm-border-strong); border-top-color: var(--sm-accent); border-radius: 50%; animation: spin 0.8s linear infinite; flex-shrink: 0; }
+    .spinner { width: 12px; height: 12px; border: 2px solid var(--sm-border-strong); border-top-color: var(--sm-accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
     @keyframes spin { to { transform: rotate(360deg); } }
     .meta { color: var(--sm-text-muted); font-family: var(--sm-mono); font-size: 11px; }
     .run-prompt { margin: 0; color: var(--sm-text-muted); font-style: italic; line-height: 1.4; }
@@ -185,7 +185,7 @@ const POLL_INTERVAL_MS = 2000;
     .error-box .error-text { color: #f0a49c; margin: 0 0 6px; line-height: 1.4; }
     .error-box .error-help { color: var(--sm-text-muted); margin: 0; line-height: 1.4; }
     .error-box code { font-family: var(--sm-mono); font-size: 11px; background: var(--sm-surface-3); padding: 1px 4px; border-radius: 3px; }
-    .section { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--sm-text-muted); margin: 0; }
+    .section { font-size: 11px; font-weight: 600; text-transform: uppercase; color: var(--sm-text-muted); margin: 0; }
     .tools { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
     .tool { background: var(--sm-surface-3); border: 1px solid var(--sm-border); border-radius: 5px; overflow: hidden; }
     .tool-head { width: 100%; display: flex; align-items: center; gap: 8px; padding: 7px 8px; background: none; border: none; color: var(--sm-text); cursor: pointer; font-size: 12px; text-align: left; }
@@ -193,7 +193,7 @@ const POLL_INTERVAL_MS = 2000;
     .tool-status { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 3px; }
     .tool-status.ok { background: rgba(92, 184, 122, 0.2); color: var(--sm-ok); }
     .tool-status.err { background: rgba(217, 106, 95, 0.2); color: var(--sm-danger); }
-    .tool-duration { margin-left: auto; color: var(--sm-text-muted); font-family: var(--sm-mono); font-size: 11px; white-space: nowrap; }
+    .tool-duration { margin-left: auto; color: var(--sm-text-muted); font-family: var(--sm-mono); font-size: 11px; }
     .tool-body { border-top: 1px solid var(--sm-border); padding: 8px; display: flex; flex-direction: column; gap: 4px; }
     .tool-label { margin: 0; font-size: 11px; font-weight: 600; color: var(--sm-text-muted); }
     .tool-body pre { margin: 0; background: var(--sm-bg); border: 1px solid var(--sm-border); border-radius: 4px; padding: 6px; font-family: var(--sm-mono); font-size: 11px; white-space: pre-wrap; max-height: 180px; overflow-y: auto; }

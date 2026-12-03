@@ -76,7 +76,7 @@ class McpVerificationClientTest {
       List<String> tools = client.listTools().tools().stream()
           .map(t -> t.name()).sorted().toList();
       System.out.println("[2] discover tools: " + tools);
-      assertEquals(List.of(EXPECTED_TOOLS), tools, "exactly the 8 scene tools");
+      assertEquals(List.of(EXPECTED_TOOLS), tools, "exactly the 9 scene tools");
 
       // (3) get_scene_context on the fresh scene.
       JsonNode context = callOk(client, "get_scene_context", Map.of("sceneId", ctx.sceneId()));
