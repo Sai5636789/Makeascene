@@ -60,7 +60,7 @@ Ollama — qwen2.5:7b (provisional; NOT present in the build VM)
   CONNECT frame (header trimmed before parsing — the SyncSpace lesson).
 - **MCP integrated, Streamable HTTP:** the MCP server runs inside the
   backend at `/mcp` (POST/GET/DELETE) instead of a separate stdio module —
-  one process, one auth story, no jar to build or spawn. The 9 tools call
+  one process, one auth story, no jar to build or spawn. The 8 tools call
   the same `SceneDomainService` the REST controllers use. `/mcp` requires
   the same JWT as REST; the authenticated user is captured into the MCP
   transport context on the request thread (tool handlers may run on another
@@ -110,8 +110,8 @@ Ollama — qwen2.5:7b (provisional; NOT present in the build VM)
   409 `{code: "STALE_REVISION", message, currentRevision}`
 - `POST /api/v1/agent/chat` (503 when Ollama is unreachable)
 - `POST/GET/DELETE /mcp` — Streamable HTTP MCP endpoint (JWT required);
-  9 scene tools, documented in `docs/mcp-tools.md`
-- `GET /api/v1/mcp/tools` — the same 9 tools, from the server's live registry
+  8 scene tools, documented in `docs/mcp-tools.md`
+- `GET /api/v1/mcp/tools` — the same 8 tools, from the server's live registry
 - `GET /api/v1/health` — `{status, postgres, redis, flyway, ollama}` (public)
 - `GET /actuator/health` — Spring Boot actuator (db/redis)
 - `WS /ws` — STOMP, JWT required on CONNECT
