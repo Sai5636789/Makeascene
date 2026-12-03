@@ -30,6 +30,9 @@ public class AgentAsyncConfig {
     executor.setMaxPoolSize(4);
     executor.setQueueCapacity(10);
     executor.setThreadNamePrefix("agent-run-");
+    // Daemon threads: agent runs are background work and must never keep
+    // the JVM alive after the server (or a test run) shuts down.
+    executor.setDaemon(true);
     executor.setWaitForTasksToCompleteOnShutdown(true);
     executor.setAwaitTerminationSeconds(30);
     executor.initialize();

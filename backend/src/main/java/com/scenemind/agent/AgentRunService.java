@@ -203,6 +203,7 @@ public class AgentRunService {
 
       while (outcome == null) {
         if (isCancelled(runId)) { outcome = AgentRunStatus.CANCELLED; break; }
+        if (isRunGone(runId)) { outcome = AgentRunStatus.CANCELLED; break; }
         if (Instant.now().isAfter(deadline)) {
           error = "Agent run timed out after " + props.getRunTimeout().toSeconds() + "s";
           outcome = AgentRunStatus.FAILED;
@@ -265,6 +266,12 @@ public class AgentRunService {
       }
     } catch (AgentLlmClient.LlmUnavailableException e) {
       if (outcome == null) { error = e.getMessage(); outcome = AgentRunStatus.FAILED; }
+    } catch (RunGoneException e) {
+      // The run (or its scene/project) was deleted mid-run — e.g. the owner
+      // deleted the project while the run was executing. There is no row
+      // left to finish, so stop quietly instead of failing loudly.
+      log.info("agent run={} aborted: {}", runId, e.getMessage());
+      if (outcome == null) { outcome = AgentRunStatus.CANCELLED; }
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       if (outcome == null) { outcome = AgentRunStatus.CANCELLED; }
@@ -400,7 +407,15 @@ public class AgentRunService {
     row.setStatus(status);
     row.setDurationMs(durationMs);
     row.setError(error);
-    toolCalls.save(row);
+    try {
+      toolCalls.save(row);
+    } catch (Exception e) {
+      // The run row is gone (its project/scene was deleted mid-run, which
+      // cascades to agent_runs) — the FK insert fails. Abort the run
+      // quietly instead of failing loudly; there is nothing left to update.
+      throw new RunGoneException("run " + runId + " no longer exists; tool-call row for '"
+          + toolName + "' could not be persisted (" + rootMessage(e) + ")");
+    }
     synchronized (lockFor(runId)) {
       runs.findById(runId).ifPresent(run -> {
         run.setToolCallCount((int) toolCalls.countByAgentRunId(runId));
@@ -447,6 +462,16 @@ public class AgentRunService {
     AtomicBoolean flag = cancelFlags.get(runId);
     if (flag != null && flag.get()) return true;
     return runs.findById(runId).map(r -> r.getStatus() == AgentRunStatus.CANCELLED).orElse(false);
+  }
+
+  /** True once the run row itself is gone (its project/scene was deleted mid-run). */
+  private boolean isRunGone(UUID runId) {
+    return !runs.existsById(runId);
+  }
+
+  /** Thrown when the run row disappears mid-run; the loop aborts quietly (see executeRun). */
+  private static class RunGoneException extends RuntimeException {
+    RunGoneException(String message) { super(message); }
   }
 
   private static long durationMs(AgentRun run) {
