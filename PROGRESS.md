@@ -2,16 +2,23 @@
 
 Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
 pushes happen on Sai's approval, same gate as SyncSpace).
-Main: `5643467` (Day 2 complete + verified, 2026-11-30).
-GitHub main is at `5b934409` (Day 1 pushed 2026-11-30 ~02:12 EST, issues
-#1–#5, PRs #6–#7 merged, 0 open issues) — Day 2 has NOT been pushed yet.
-Agent work (this branch, `feature/agent-orchestrator`, from `ca45bb1`):
-see "Agent orchestrator + genuine MCP client" below; NOT pushed.
+Main: `c391085` (Day 3 complete + verified, 2026-11-30).
+GitHub main was last verified at `5b934409` (Day 1 pushed 2026-11-30
+~02:12 EST, issues #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2
+and Day 3 have NOT been pushed yet (no push was made in this session;
+pushes need Sai's approval). GitHub state was not re-checked in this
+session (a direct `git ls-remote` to github.com failed with a TLS
+error), so `5b934409` is the last verified GitHub state, not a fresh
+one.
+Agent work (was branch `feature/agent-orchestrator`, from `ca45bb1`):
+merged to main as `8c464d4`; see "Agent orchestrator + genuine MCP
+client" below. NOT pushed to GitHub.
 
 ## Agent orchestrator + genuine MCP client (verified 2026-11-30)
 
-Backend-only; no GitHub push, no issues/PRs. Full suite: **68 tests,
-0 failures** (58 baseline + 10 new).
+Backend-only; no GitHub push, no issues/PRs. Full suite at the time:
+**68 tests, 0 failures** (58 baseline + 10 new) — now 69 with the
+Day 3 collision-correction test (see "Day 3").
 
 - **Config** (`scenemind.agent`, all env-overridable): max-tool-calls 25,
   max-iterations 25, run-timeout 300s, mcp-base-url (default
@@ -116,10 +123,10 @@ Backend-only; no GitHub push, no issues/PRs. Full suite: **68 tests,
 
 ## AI agent panel (frontend — built against the agent-run API contract, 2026-11-30)
 
-Branch `feature/agent-panel` (local only, not pushed). The backend
-agent-run endpoints were being built in parallel, so the panel was coded
-against the fixed contract and has not yet been exercised against a live
-backend — real-browser verification is still to come.
+Branch `feature/agent-panel` (local only, not pushed to GitHub), merged
+to main as `c391085`. The backend agent-run endpoints were being built
+in parallel, so the panel was coded against the fixed contract; it has
+since been exercised against the live backend — see "Day 3" below.
 
 - **Agent service** (`frontend/src/app/core/services/agent.service.ts`):
   `startRun` (POST `/api/v1/scenes/:sceneId/agent-runs` → 202 QUEUED),
@@ -155,10 +162,193 @@ backend — real-browser verification is still to come.
   RUNNING → COMPLETED with summary + one scene reload, tool-record
   expansion, Ollama-unavailable error shown honestly, cancel →
   CANCELLED + one reload, empty prompt not sent). Frontend suite:
-  **95 passed, 0 failed (13 files)** — was 79 / 11. Build passes with
-  no budget warnings.
-- **Not yet verified:** no live backend run (agent-run endpoints were
-  still being built in parallel); no real-browser render check yet.
+  **95 passed, 0 failed (13 files)** — was 79 / 11. Production build
+  initially warned that this component exceeded the 4.00 kB
+  component-style budget by 103 bytes; fixed during Day 3 verification
+  by trimming six cosmetic declarations (see "Day 3" below) — build now
+  passes with no budget warnings.
+- **Verified live on Day 3:** real-browser render + Ollama-down run
+  against the running backend — see "Day 3" below. The panel section's
+  earlier "not yet verified" note is superseded by that section.
+
+## Day 3 — Agentic AI + MCP integration (verified 2026-11-30)
+
+Merged main `c391085` (merges `8c464d4` agent orchestrator + genuine
+MCP client, `c391085` AI agent panel). All verification below ran on
+that exact main — backend tests, live backend, and real browser.
+
+### Verification finding: the running backend was stale — restarted
+
+The backend found listening on :8080 when verification started had
+been started 07:24–07:25 UTC, before `update_lighting` (07:57) and the
+agent-run API (08:00) were even committed: `GET /api/v1/mcp/tools`
+listed only 8 tools and `POST .../agent-runs` returned 500 "No static
+resource". That backend was killed (its scratch project deleted first,
+HTTP 204) and a fresh backend started from main `c391085` (Tomcat up
+08:41:20 UTC, "Started SceneMindApplication in 21.16 seconds", demo
+seed already present). Every live result below is against the fresh
+backend; the stale-backend numbers are not quoted anywhere as Day 3
+results.
+
+### MCP client, real protocol (10 tests, 0 failures, 1:17)
+
+`McpAgentClientTest` (1) + `McpVerificationClientTest` (1) +
+`AgentRunOrchestratorTest` (3) + `AgentRunApiTest` (5) —
+**Tests run: 10, Failures: 0, Errors: 0, Skipped: 0. BUILD SUCCESS.**
+
+- `McpAgentClientTest`: agent client discovers exactly the 9 tools
+  (`add_object, create_room, get_scene_context, remove_object,
+  save_scene, search_assets, update_lighting, update_object,
+  validate_layout`); context → search sofa (≥1 match) → add sofa →
+  validate VALID → save → revision 2; stale revision comes back as a
+  structured `STALE_REVISION` outcome, not an exception; REST GET
+  confirms rev 2 with 1 sofa object.
+- `McpVerificationClientTest` live transcript (random port, JWT auth):
+  `[1] connect: POST http://[::1]:40553/mcp (Streamable HTTP, JWT
+  auth)` → server `scenemind-mcp-server 0.1.0`; `[2] discover tools:
+  [add_object, create_room, get_scene_context, remove_object,
+  save_scene, search_assets, update_lighting, update_object,
+  validate_layout]`; `[3] get_scene_context: revision=0 objects=0`;
+  `[4] create_room: revision=1 objectIds=5`; `[5] search_assets
+  'sofa': totalMatches=1`; `[6] add_object:
+  objectId=ac730969-feaa-423e-a823-e737bc474b7c revision=2`; `[7]
+  update_object: revision=3 position=[1.0,0.425,-1.0]`; `[8]
+  validate_layout: status=VALID`; `[9] save_scene:
+  checkpointId=cdf86d8d-46cf-494b-a49c-e7ab9e58c589 revision=4`; `[10]
+  GET /api/v1/scenes/918fdf00-...: revision=4 objects=6` — persisted
+  result confirmed: room + sofa at `[1.0, 0.425, -1.0]`, revision 4.
+- `AgentRunOrchestratorTest` (3, stubbed LLM, real MCP): stops at
+  max-tool-calls=3; invalid args + unknown tool recorded, not
+  executed, scene untouched at revision 0; cancel of a `RUNNING` run
+  keeps the tool calls made so far.
+- `AgentRunApiTest` (5): Ollama down → 202 → `FAILED` with the clear
+  error, rows persisted, no tool calls; cross-owner 404;
+  cancel-on-terminal 409; blank prompt 400; scene run list.
+- Known pre-existing noise, unchanged: the MCP client's long-lived GET
+  `/mcp` stream requests are denied by Spring Security
+  (`AuthorizationDeniedException`, "response is already committed") —
+  POSTs with the same customizer succeed; tools work.
+
+### Live agent-run end-to-end, Ollama down (running backend, not MockMvc)
+
+Demo login → scratch project `db69f789-...` + scene `e660d281-...`
+(both deleted afterwards, HTTP 204) → `POST
+/api/v1/scenes/{id}/agent-runs` with prompt "Add a sofa to the room
+and validate the layout." → **202 QUEUED**, run
+`927348af-ad57-4330-8861-c89612c2e594` → poll: **QUEUED → RUNNING →
+FAILED** in ~2.8 s wall time.
+
+- Final run row: `status=FAILED`, `toolCallCount=0`,
+  `durationMs=1128`, `startedAt 2026-11-30T08:41:36.748200Z`,
+  `finishedAt 2026-11-30T08:41:37.876754Z`.
+- Error (verbatim, starts "Ollama is unavailable"): "Ollama is
+  unavailable (model qwen2.5:7b, base URL from OLLAMA_BASE_URL).
+  Install Ollama on the host and pull the model; see README. Cause:
+  Invalid status line: \"muse: Other TCP connections is turned off
+  for this assistant. ...\"" (the cause text is this VM's network
+  sandbox refusing the localhost:11434 TCP connection; Ollama itself
+  is absent — no binary, nothing listening on :11434).
+- `GET .../agent-runs/{id}/tools` → `[]` (0 tool calls).
+- `psql` confirmed before cleanup: `agent_runs` has the FAILED row
+  (0 tool calls, 1128 ms); `agent_tool_calls` has 0 rows for the run.
+  After the scratch project was deleted the run row cascaded away
+  (count 0) — cascade delete works.
+- `GET /api/v1/mcp/tools` on the live backend lists all **9** tools
+  including `update_lighting`.
+
+### Collision-correction scenario through the MCP client (no model)
+
+New regression test `mcp/CollisionCorrectionTest.java` (real MCP
+client over Streamable HTTP, `McpTestSupport` pattern) — **1 test,
+0 failures**. Transcript:
+
+```
+[collision] room created, revision 1
+[collision] Sofa One at [0.0, 0.425, 0.0], Sofa Two at [0.0, 0.425, 0.0], revision 3
+[collision] validate -> INVALID, issue: Objects 'Sofa One' and 'Sofa Two' intersect by 0.850 m.
+[collision] suggestion for Sofa Two: [-1.75, 0.425, -1.8] (Free position for 'Sofa Two' without collision.)
+[collision] Sofa Two moved to [-1.75, 0.425, -1.8], revision 4
+[collision] revalidate -> VALID
+```
+
+REST GET confirms rev 4, 7 objects (floor + 4 walls + 2 sofas), Sofa
+Two at the suggested position. The suggestion path worked first
+time — no bug found, no fix needed. This is the exact suggest → move
+→ revalidate round-trip the orchestrator's correction loop relies on.
+
+### Real-browser render check (Playwright + cached Chromium)
+
+Playwright-core 1.55.0 driving the cached Chromium 1255 headless
+(`--use-gl=swiftshader`), frontend dev server :4200 (already running,
+serves current source), fresh backend :8080. Demo login → editor on
+Studio Scene → AI Agent tab. Screenshots read directly:
+
+- `work/screenshots/28-agent-panel.png` — editor renders: hierarchy
+  with the 7 demo objects, asset library with thumbnails, 3D viewport
+  (table, chairs, column, sphere, cone), AI Agent tab open with the
+  prompt input, all **5 suggestion chips**, the first chip's prompt
+  filled into the textarea, **Send enabled** (blue), "No agent run
+  yet. Send a prompt to start one." Status bar: Backend: connected,
+  Revision: 0, Objects: 7, Rendering: renderer OK, All changes saved.
+- Submitted the first chip's prompt from the panel. Sampled badge:
+  **QUEUED → FAILED** (RUNNING was not sampled — the run failed in
+  592 ms while the panel polls every 2 s; the REST live run above
+  shows the full QUEUED → RUNNING → FAILED path).
+- `work/screenshots/29-agent-panel-ollama-down.png` — panel in the
+  failed state: **FAILED** badge, "0 tool calls · 592 ms", the prompt
+  quoted, the backend's "Ollama is unavailable (model qwen2.5:7b,
+  base URL from OLLAMA_BASE_URL)…" error verbatim, plus the plain
+  explanation "Ollama isn't running on this machine — start it with
+  `ollama serve` and pull `qwen2.5:7b`, then retry." No fabricated
+  statuses, no fake tool records.
+- **Console errors: 0. Page errors: 0. Failed requests: 0.** Console
+  warnings (5): the known `THREE.WebGLShadowMap:
+  PCFSoftShadowMap has been removed` deprecation notice, plus 4
+  SwiftShader `GPU stall due to ReadPixels` performance warnings
+  (headless software-GL noise, not app errors).
+- No regression from Day 2: after the failed run the canvas still
+  renders, Studio Scene still shows its 7 objects; REST GET confirms
+  Studio Scene untouched at **revision 0, 7 objects**. The run is
+  recorded on the scene: 1 run, FAILED, 0 tool calls.
+- (Script note: the first two Playwright attempts failed on script
+  bugs, not app bugs — the tabs use `role="tab"`, not `button`, and
+  the `.chip` selector also matches the asset-library category chips,
+  so the agent chips must be scoped to `app-ai-agent-panel`.)
+
+### The 5 verification prompts — all UNVERIFIED (no live Ollama model)
+
+Ollama is absent in this VM (no binary, nothing on :11434); no model
+was installed and none was attempted. None of the 5 prompts below has
+been run against a live model — each is **UNVERIFIED**, not passed:
+
+1. Create a 6×5 m living room with a sofa, coffee table, TV, two
+   plants and warm lighting — UNVERIFIED (no Ollama model in this VM).
+2. Create an office with 4 desks, 4 chairs and a bookshelf —
+   UNVERIFIED (no Ollama model in this VM).
+3. Move the sofa closer to the TV and make it dark blue —
+   UNVERIFIED (no Ollama model in this VM).
+4. Find the overlapping furniture and correct the layout —
+   UNVERIFIED (no Ollama model in this VM).
+5. Add two floor lamps near the sofa — UNVERIFIED (no Ollama model in
+   this VM).
+
+To verify on Sai's Mac: `ollama serve`, `ollama pull qwen2.5:7b`,
+health should show `ollama: UP`, then run each prompt from the AI
+Agent panel and check the scene it builds, the tool calls it makes,
+and the final validation status. The collision-correction *mechanism*
+(prompt 4's machinery) is verified without a model via the
+`CollisionCorrectionTest` above; the model's *use* of it is not.
+
+### Component-style budget fix (trivial CSS trim, committed on main)
+
+`npm run build` warned `ai-agent-panel.component.ts` exceeded the
+4.00 kB component-style budget by 103 bytes. Fixed without raising
+the budget by trimming six cosmetic declarations: `line-height` and
+`text-align` from `.chip`, `letter-spacing` from `.prompt-label`,
+`.badge` and `.section`, `flex-shrink` from `.spinner`, and
+`white-space` from `.tool-duration` (~137 bytes minified). Build now
+passes with **no budget warnings**; frontend tests still 95/95 (see
+Tests table).
 
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
@@ -356,8 +546,9 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 68, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.** (58 at Day 2 + 10 agent.)
+Backend `cd backend && ./mvnw test` — **Tests run: 69, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (58 at Day 2 + 10 agent + 1
+collision-correction regression test, full suite re-run 2026-11-30.)
 
 | Test class | Tests | Covers |
 |---|---|---|
@@ -375,9 +566,12 @@ Errors: 0, Skipped: 0. BUILD SUCCESS.** (58 at Day 2 + 10 agent.)
 | `McpAgentClientTest` | 1 | Agent's genuine MCP client over the real protocol: discover 9 tools, context → search → add → validate → save, persisted scene confirmed via REST; stale revision is a structured outcome |
 | `AgentRunApiTest` | 5 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
+| `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
 
-Frontend `cd frontend && npm test -- --watch=false` — **Tests: 79
-passed, 0 failed (11 files).** Build passes (`npm run build`).
+Frontend `cd frontend && npm test -- --watch=false` — **Tests: 95
+passed, 0 failed (13 files).** Build passes (`npm run build`) with no
+budget warnings (the 103-byte panel-style overage was trimmed during
+Day 3 verification; the budget was not raised).
 New in Day 2: asset catalog (9), asset builders (8), scene-state
 room/revision (5), scene-sync 409/retry (5), verification-fix
 regressions (9), spawn-placement (12).
@@ -431,13 +625,14 @@ regressions (9), spawn-placement (12).
   (`setns: operation not permitted`). Compose file validated by YAML
   parsing only. Live run happens on Sai's Mac (Ollama on the host, not
   in Compose).
-- **Gizmo Y-drift (not fixed):** gizmo drags perturb Y slightly (e.g.
-  sofa 0.425 → 0.672 on an X drag) — the drag does not stay purely on
-  the grabbed axis. Cosmetic; validation correctly flags the resulting
-  float.
-- **`save_scene` description not persisted:** validated (≤500 chars),
-  returned, and logged, but `scene_versions` has no description column
-  by design; documented in `docs/mcp-tools.md`.
+- **Gizmo Y-drift (not fixed, not re-checked in this session):**
+  gizmo drags perturb Y slightly (e.g. sofa 0.425 → 0.672 on an X
+  drag) — the drag does not stay purely on the grabbed axis. Cosmetic;
+  validation correctly flags the resulting float.
+- **`save_scene` description not persisted (not re-checked in this
+  session):** validated (≤500 chars), returned, and logged, but
+  `scene_versions` has no description column by design; documented in
+  `docs/mcp-tools.md`.
 - **MCP tool results are JSON strings as text content** (`isError`
   flags errors); Spring AI 1.0.x does not populate
   `structuredContent`, so clients parse the text JSON.
@@ -452,13 +647,24 @@ regressions (9), spawn-placement (12).
   Maven TLS to the plain-HTTP proxy port). Durable copy:
   `~/workspace/goals/scenemind-ai-in-5-days/hidden_files/mvn-settings-fixed.xml`
   → restore with `sudo cp <that file> /root/.m2/settings.xml`.
-- Agent runs / tool calls: endpoints now exist (async orchestrator +
-  genuine MCP client, see "Agent orchestrator" above); no live-model
-  round-trip has run here yet — Ollama is still absent in this VM, so
-  the model behavior is covered by stubbed-LLM tests only. Assets: no
-  file upload yet. WebSocket: no business events yet (Day 4).
+- Agent runs / tool calls: endpoints exist and are verified live
+  (async orchestrator + genuine MCP client; a real run against the
+  running backend goes QUEUED → RUNNING → FAILED with the honest
+  Ollama-unavailable error, 0 tool calls, rows persisted — see
+  "Day 3"). No live-model round-trip has run here yet — Ollama is
+  still absent in this VM, so the model behavior is covered by
+  stubbed-LLM tests only and all 5 verification prompts are
+  UNVERIFIED. Assets: no file upload yet. WebSocket: no business
+  events yet (Day 4).
+- **Minor (found in Day 3 browser verification, not fixed):** after
+  any run reaches a terminal state the panel toasts "Scene updated by
+  the agent." (`ai-agent-panel.component.ts:359`) even when the run
+  FAILED with 0 tool calls and nothing changed. The panel itself is
+  honest (FAILED badge + verbatim error); only the toast overstates.
+  Fix for later: toast that only for runs that actually changed the
+  scene (COMPLETED / PARTIALLY_COMPLETED).
 
-## Commits (main `5643467`, from Day 1 main `63139fe`)
+## Commits (main `c391085`, from Day 1 main `63139fe`)
 
 Day 2 branches (all merged with merge commits, no fake history):
 
