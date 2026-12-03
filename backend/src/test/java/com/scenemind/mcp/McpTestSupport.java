@@ -33,7 +33,7 @@ final class McpTestSupport {
   static final ObjectMapper M = new ObjectMapper();
   static final String[] EXPECTED_TOOLS = {
       "add_object", "create_room", "get_scene_context", "remove_object",
-      "save_scene", "search_assets", "update_lighting", "update_object", "validate_layout"};
+      "save_scene", "search_assets", "update_object", "validate_layout"};
 
   private McpTestSupport() {}
 

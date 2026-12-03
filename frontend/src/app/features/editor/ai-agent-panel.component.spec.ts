@@ -1,0 +1,206 @@
+import { TestBed } from '@angular/core/testing';
+import { describe, expect, it, vi } from 'vitest';
+import { of } from 'rxjs';
+import { AiAgentPanelComponent, SUGGESTED_AGENT_PROMPTS } from './ai-agent-panel.component';
+import { AgentRun, AgentService, AgentToolCall } from '../../core/services/agent.service';
+import { SceneStateService } from '../../core/services/scene-state.service';
+import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { newEmptyScene } from '../../core/models/scene';
+
+const SCENE_ID = '00000000-0000-4000-8000-000000000001';
+
+function baseRun(overrides: Partial<AgentRun> = {}): AgentRun {
+  return {
+    id: 'run-1',
+    sceneId: SCENE_ID,
+    projectId: 'project-1',
+    status: 'QUEUED',
+    prompt: 'Create a living room',
+    summary: null,
+    error: null,
+    toolCallCount: 0,
+    durationMs: null,
+    createdAt: '2026-11-30T00:00:00Z',
+    updatedAt: '2026-11-30T00:00:00Z',
+    ...overrides,
+  };
+}
+
+function toolCall(overrides: Partial<AgentToolCall> = {}): AgentToolCall {
+  return {
+    id: 'tool-1',
+    toolName: 'create_room',
+    arguments: { width: 6, depth: 5 },
+    result: { objectIds: ['floor-1'] },
+    status: 'OK',
+    durationMs: 120,
+    error: null,
+    createdAt: '2026-11-30T00:00:01Z',
+    ...overrides,
+  };
+}
+
+function setup() {
+  const agent = {
+    startRun: vi.fn(() => of(baseRun())),
+    getRun: vi.fn(() => of(baseRun({ status: 'RUNNING', toolCallCount: 1 }))),
+    cancelRun: vi.fn(() => of(baseRun({ status: 'CANCELLED' }))),
+    getRunTools: vi.fn(() => of([toolCall()])),
+  };
+  const sync = {
+    reloadScene: vi.fn(() => Promise.resolve()),
+    showToast: vi.fn(),
+  };
+  TestBed.configureTestingModule({
+    imports: [AiAgentPanelComponent],
+    providers: [
+      { provide: AgentService, useValue: agent },
+      { provide: SceneSyncService, useValue: sync },
+    ],
+  });
+  const state = TestBed.inject(SceneStateService);
+  state.loadScene(newEmptyScene(SCENE_ID, 'Test Scene'));
+  const fixture = TestBed.createComponent(AiAgentPanelComponent);
+  fixture.detectChanges();
+  return { fixture, agent, sync, state, component: fixture.componentInstance };
+}
+
+describe('AiAgentPanelComponent', () => {
+  it('renders all five suggested prompts as clickable chips', () => {
+    const { fixture } = setup();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(SUGGESTED_AGENT_PROMPTS).toHaveLength(5);
+    const chips = el.querySelectorAll('.chip');
+    expect(chips.length).toBe(5);
+    expect(chips[0].textContent).toContain('6×5 m living room');
+    expect(chips[4].textContent).toContain('two floor lamps');
+    fixture.destroy();
+  });
+
+  it('fills the prompt when a suggested chip is clicked', () => {
+    const { fixture, component } = setup();
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelectorAll('.chip')[1] as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(component.prompt()).toBe('Create an office with 4 desks, 4 chairs and a bookshelf');
+    fixture.destroy();
+  });
+
+  it('sends a prompt, shows QUEUED, and disables Send while the run is active', () => {
+    const { fixture, agent, component } = setup();
+    component.prompt.set('Create a living room');
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('.send-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(agent.startRun).toHaveBeenCalledWith(SCENE_ID, 'Create a living room');
+    expect(el.textContent).toContain('QUEUED');
+    expect((el.querySelector('.send-btn') as HTMLButtonElement).disabled).toBe(true);
+    expect(el.querySelector('.cancel-btn')).not.toBeNull();
+    fixture.destroy();
+  });
+
+  it('polls RUNNING → COMPLETED, shows the summary and tool count, and reloads the scene once', async () => {
+    const { fixture, agent, sync, component } = setup();
+    component.prompt.set('Create a living room');
+    component.send();
+    fixture.detectChanges();
+
+    agent.getRun
+      .mockReturnValueOnce(of(baseRun({ status: 'RUNNING', toolCallCount: 1 })))
+      .mockReturnValueOnce(
+        of(
+          baseRun({
+            status: 'COMPLETED',
+            summary: 'Built a living room with a sofa, coffee table and TV.',
+            toolCallCount: 2,
+            durationMs: 12400,
+          }),
+        ),
+      );
+    agent.getRunTools.mockReturnValue(of([toolCall(), toolCall({ id: 'tool-2', toolName: 'add_object' })]));
+
+    component.refreshRun();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('RUNNING');
+
+    component.refreshRun();
+    fixture.detectChanges();
+    await Promise.resolve();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('COMPLETED');
+    expect(el.textContent).toContain('Built a living room with a sofa, coffee table and TV.');
+    expect(el.textContent).toContain('2 tool calls');
+    expect(el.textContent).toContain('12.4 s');
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+
+    // A further terminal observation must not reload the scene again.
+    component.refreshRun();
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+  });
+
+  it('expands a tool record to show its arguments and result as JSON', () => {
+    const { fixture, component } = setup();
+    component.prompt.set('Create a living room');
+    component.send();
+    component.refreshRun();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('create_room');
+    expect(el.textContent).toContain('OK');
+    expect(el.textContent).not.toContain('"width": 6');
+    (el.querySelector('.tool-head') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(el.textContent).toContain('"width": 6');
+    expect(el.textContent).toContain('floor-1');
+    fixture.destroy();
+  });
+
+  it('shows the Ollama-unavailable failure honestly, with the plain explanation', () => {
+    const { fixture, agent, component } = setup();
+    agent.getRun.mockReturnValue(
+      of(
+        baseRun({
+          status: 'FAILED',
+          error: 'Ollama is unavailable: connection refused at http://localhost:11434',
+          durationMs: 850,
+        }),
+      ),
+    );
+    component.prompt.set('Create a living room');
+    component.send();
+    component.refreshRun();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.textContent).toContain('FAILED');
+    expect(el.textContent).toContain('Ollama is unavailable: connection refused at http://localhost:11434');
+    expect(el.textContent).toContain("Ollama isn't running on this machine");
+    expect(el.textContent).toContain('ollama serve');
+    expect(el.textContent).toContain('qwen2.5:7b');
+    expect(el.textContent).not.toContain('Agent is working');
+    fixture.destroy();
+  });
+
+  it('cancel calls cancelRun, shows CANCELLED, and reloads the scene once', async () => {
+    const { fixture, sync, component } = setup();
+    component.prompt.set('Create a living room');
+    component.send();
+    fixture.detectChanges();
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('.cancel-btn') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await Promise.resolve();
+    expect(el.textContent).toContain('CANCELLED');
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    fixture.destroy();
+  });
+
+  it('does not send an empty prompt', () => {
+    const { fixture, agent, component } = setup();
+    component.prompt.set('   ');
+    component.send();
+    expect(agent.startRun).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+});

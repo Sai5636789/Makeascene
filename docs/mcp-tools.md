@@ -2,7 +2,7 @@
 
 The backend serves a genuine MCP server over **Streamable HTTP** at
 `POST/GET/DELETE /mcp` (see `architecture.md` for the topology). This page
-documents the 9 tools, their input schemas (copied verbatim from a live
+documents the 8 tools, their input schemas (copied verbatim from a live
 `tools/list` response), and example requests/responses (copied from a live
 session — see "Live transcript" below).
 
@@ -21,7 +21,7 @@ session — see "Live transcript" below).
 - **Results:** every tool returns one JSON object as text content
   (`isError: false`). Errors return `isError: true` with a JSON error
   object as the text content — see "Errors".
-- **Listing:** `GET /api/v1/mcp/tools` (JWT required) lists the same 9
+- **Listing:** `GET /api/v1/mcp/tools` (JWT required) lists the same 8
   tools from the server's live tool registry — never a hardcoded list.
 
 ## Errors
@@ -38,7 +38,7 @@ session — see "Live transcript" below).
 | `UNAUTHENTICATED` | 401 | No authenticated user in the MCP execution context. |
 | `INTERNAL_ERROR` | 500 | Unexpected tool failure. |
 
-All 9 tools delegate to the same `SceneDomainService` the REST
+All 8 tools delegate to the same `SceneDomainService` the REST
 controllers use — no duplicated business logic. Every mutation takes
 `expectedRevision`, runs in one transaction, bumps the revision
 server-side, and writes a `scene_versions` row.
@@ -342,51 +342,6 @@ Example response:
 {"checkpointId": "5d8f6194-0be5-4981-a038-f4aa75f826dc", "sceneId": "452d77a0-0210-4672-8d8a-f35f07cf0722", "revision": 4, "description": "Live curl check", "createdAt": "2026-11-30T06:51:53.523220693Z"}
 ```
 
-## 9. `update_lighting`
-
-Update a scene's lighting: ambient and/or directional light (intensity,
-color, position, shadows). Only the supplied lighting fields change;
-every unspecified field is preserved (merged over the stored lighting
-block by `SceneDomainService.updateLighting`), and the whole document is
-re-validated against the scene schema. This is the tool the agent uses
-for "warm lighting" — e.g. ambient `#ffd9a0` at 0.9 with a warm
-directional `#fff2dd`.
-
-Input schema:
-
-```json
-{
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "type": "object",
-  "properties": {
-    "sceneId": {"type": "string", "description": "UUID of the scene"},
-    "lighting": {"type": "object", "description": "Lighting object, e.g. {\"ambient\": {\"intensity\": 0.9, \"color\": \"#ffd9a0\"}, \"directional\": {\"intensity\": 1.0, \"color\": \"#fff2dd\", \"position\": [5, 8, 5], \"castShadow\": true}}; at least one of ambient/directional is required"},
-    "expectedRevision": {"type": "integer", "format": "int32", "description": "Current scene revision; stale values are rejected"}
-  },
-  "required": ["sceneId", "lighting", "expectedRevision"],
-  "additionalProperties": false
-}
-```
-
-Example request:
-
-```json
-{"sceneId": "452d77a0-0210-4672-8d8a-f35f07cf0722", "lighting": {"ambient": {"intensity": 0.9, "color": "#ffd9a0"}, "directional": {"intensity": 1.0, "color": "#fff2dd", "position": [5, 8, 5], "castShadow": true}}, "expectedRevision": 0}
-```
-
-Example response (shape verified by
-`McpServerToolsTest.updateLightingHappyPathAndErrors`, which asserts
-revision 1, the warm ambient values, and that a partial ambient-only
-update preserves the directional light):
-
-```json
-{"sceneId": "452d77a0-0210-4672-8d8a-f35f07cf0722", "revision": 1, "lighting": {"ambient": {"color": "#ffd9a0", "intensity": 0.9}, "directional": {"color": "#fff2dd", "position": [5.0, 8.0, 5.0], "intensity": 1.0, "castShadow": true}}}
-```
-
-Unknown lighting keys (`spot`, …), an empty `lighting` object, and stale
-revisions are rejected with `INVALID_ARGUMENT` / `STALE_REVISION` like
-the other mutation tools.
-
 ## Live transcript
 
 Raw JSON-RPC over Streamable HTTP against the backend on `:8081`
@@ -400,7 +355,7 @@ POST /mcp  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVers
 
 POST /mcp  {"jsonrpc":"2.0","method":"notifications/initialized"}  → 202
 POST /mcp  {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...8 tools at the time...}]}}
+  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...8 tools...}]}}
   → tools: ['remove_object', 'update_object', 'add_object', 'create_room', 'get_scene_context', 'search_assets', 'validate_layout', 'save_scene']
 
 tools/call get_scene_context   → revision 0, objects []          (isError=false)

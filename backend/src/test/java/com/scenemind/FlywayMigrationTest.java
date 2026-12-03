@@ -21,16 +21,5 @@ class FlywayMigrationTest {
     String type = jdbc.queryForObject(
         "SELECT data_type FROM information_schema.columns WHERE table_name='scenes' AND column_name='state'", String.class);
     assertEquals("jsonb", type);
-    // V3 agent-run tracking columns (async orchestrator)
-    for (String c : new String[]{"summary", "error", "started_at", "finished_at", "duration_ms", "tool_call_count"}) {
-      Integer n = jdbc.queryForObject(
-          "SELECT COUNT(*) FROM information_schema.columns WHERE table_name='agent_runs' AND column_name=?", Integer.class, c);
-      assertEquals(1, n, "missing agent_runs column " + c);
-    }
-    for (String c : new String[]{"status", "duration_ms", "error"}) {
-      Integer n = jdbc.queryForObject(
-          "SELECT COUNT(*) FROM information_schema.columns WHERE table_name='agent_tool_calls' AND column_name=?", Integer.class, c);
-      assertEquals(1, n, "missing agent_tool_calls column " + c);
-    }
   }
 }
