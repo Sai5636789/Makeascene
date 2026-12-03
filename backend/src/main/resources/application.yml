@@ -61,6 +61,15 @@ scenemind:
     server-name: ${MCP_SERVER_NAME:scenemind-mcp-server}
     server-version: ${MCP_SERVER_VERSION:0.1.0}
     endpoint: ${MCP_ENDPOINT:/mcp}
+  agent:
+    # Async agent runs (AgentRunService): the orchestrator drives the model
+    # and calls the backend's own /mcp over Streamable HTTP with the
+    # calling user's JWT. Ollama settings stay under spring.ai.ollama.
+    max-tool-calls: ${AGENT_MAX_TOOL_CALLS:25}
+    max-iterations: ${AGENT_MAX_ITERATIONS:25}
+    run-timeout: ${AGENT_RUN_TIMEOUT:300s}
+    mcp-base-url: ${AGENT_MCP_BASE_URL:http://[::1]:8080}
+    max-validation-rounds: ${AGENT_MAX_VALIDATION_ROUNDS:3}
   demo:
     enabled: ${DEMO_SEED_ENABLED:true}
     email: ${DEMO_EMAIL:demo@scenemind.local}

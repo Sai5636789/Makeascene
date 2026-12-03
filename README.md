@@ -53,7 +53,9 @@ Config is env-driven with dev defaults (`backend/src/main/resources/application.
 `SPRING_DATASOURCE_USERNAME/PASSWORD` (default `scenemind`/`scenemind`),
 `SPRING_REDIS_HOST` (default `::1`), `JWT_SECRET`, `OLLAMA_BASE_URL`
 (default `http://localhost:11434`), `OLLAMA_MODEL` (default `qwen2.5:7b`),
-`MCP_SERVER_NAME/VERSION/ENDPOINT`, `DEMO_SEED_ENABLED`. See `.env.example` for all vars.
+`MCP_SERVER_NAME/VERSION/ENDPOINT`, `AGENT_MAX_TOOL_CALLS/MAX_ITERATIONS/
+RUN_TIMEOUT/MCP_BASE_URL/MAX_VALIDATION_ROUNDS`, `DEMO_SEED_ENABLED`.
+See `.env.example` for all vars.
 
 ## API (Day 1)
 
@@ -61,8 +63,12 @@ Config is env-driven with dev defaults (`backend/src/main/resources/application.
 - Projects: `GET/POST /api/v1/projects`, `GET/PUT/DELETE /api/v1/projects/{id}` (owner only)
 - Scenes: `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}` — PUT takes the full scene document; revision starts at 0, +1 per save, stale revision → 409, invalid document → 400
 - Assets: `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only; no file upload yet)
-- Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable
-- MCP: `POST/GET/DELETE /mcp` — Streamable HTTP endpoint serving the 8 scene tools (`get_scene_context`, `search_assets`, `create_room`, `add_object`, `update_object`, `remove_object`, `validate_layout`, `save_scene`), JWT required; `GET /api/v1/mcp/tools` lists the same 8 from the server's live tool registry (see `docs/mcp-tools.md`)
+- Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable;
+  agent runs: `POST /api/v1/scenes/{sceneId}/agent-runs` (202, async),
+  `GET /api/v1/agent-runs/{runId}`, `POST .../cancel`,
+  `GET .../tools`, `GET /api/v1/scenes/{sceneId}/agent-runs`
+  (see `docs/agent-runs.md`)
+- MCP: `POST/GET/DELETE /mcp` — Streamable HTTP endpoint serving the 9 scene tools (`get_scene_context`, `search_assets`, `create_room`, `add_object`, `update_object`, `remove_object`, `validate_layout`, `save_scene`, `update_lighting`), JWT required; `GET /api/v1/mcp/tools` lists the same 9 from the server's live tool registry (see `docs/mcp-tools.md`)
 - Health: `GET /api/v1/health` (`{status, postgres, redis, flyway, ollama}`), `GET /actuator/health`
 - WebSocket: STOMP `/ws`, JWT required on CONNECT (`Authorization: Bearer <token>`)
 
@@ -93,6 +99,8 @@ Scene contract: `shared-contracts/scene-schema.json`, documented in
   VM (`setns: operation not permitted`). The compose file was validated by
   YAML parsing only; the live run happens on Sai's Mac.
 - Ollama connectivity/model (see above) — unverified until the Mac run.
-- Agent runs / tool calls: tables exist via Flyway V1; no endpoints yet
-  (planned for the next phase). Assets have no file upload yet.
+- Agent runs / tool calls: async orchestrator + genuine MCP client
+  implemented (see `docs/agent-runs.md`); no live-model round-trip has
+  run in this VM yet — Ollama is absent, so model behavior is covered
+  by stubbed-LLM tests only. Assets have no file upload yet.
 - WebSocket: connection handshake with JWT auth only; no business events yet.

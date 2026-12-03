@@ -18,7 +18,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /**
  * Proves the integrated MCP server over the real Streamable HTTP protocol:
- * a genuine MCP client connects to {@code /mcp}, lists the 8 tools, and
+ * a genuine MCP client connects to {@code /mcp}, lists the 9 tools, and
  * the REST {@code GET /api/v1/mcp/tools} listing (read from the server's
  * live tool registry) returns exactly the same names — no hardcoded list
  * on either side. Unauthenticated access is rejected at both layers.
@@ -40,21 +40,21 @@ class McpClientListsToolsTest {
   }
 
   @Test
-  void clientListsEightToolsFromRealServer() throws Exception {
+  void clientListsNineToolsFromRealServer() throws Exception {
     McpTestSupport.Ctx ctx = McpTestSupport.setupScene(mvc, "mcptools");
     userId = ctx.userId();
     try (McpSyncClient client = McpTestSupport.connect(port, ctx.token())) {
       List<String> names = client.listTools().tools().stream()
           .map(t -> t.name()).sorted().toList();
       assertEquals(List.of(McpTestSupport.EXPECTED_TOOLS), names,
-          "expected exactly the 8 scene tools, got " + names);
+          "expected exactly the 9 scene tools, got " + names);
       // The server identifies itself; the client sees real tool schemas.
       assertEquals("scenemind-mcp-server", client.getServerInfo().name());
       assertTrue(client.listTools().tools().stream()
           .allMatch(t -> t.inputSchema() != null && t.inputSchema().properties() != null));
     }
 
-    // GET /api/v1/mcp/tools reads the same live registry: same 8 names.
+    // GET /api/v1/mcp/tools reads the same live registry: same 9 names.
     List<Map<String, Object>> restTools = mcp.listTools();
     List<String> restNames = restTools.stream().map(t -> (String) t.get("name")).sorted().toList();
     assertEquals(List.of(McpTestSupport.EXPECTED_TOOLS), restNames);

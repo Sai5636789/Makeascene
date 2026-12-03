@@ -30,7 +30,7 @@ import java.util.UUID;
 import java.util.function.Supplier;
 
 /**
- * The eight SceneMind MCP tools, served by the integrated MCP server
+ * The nine SceneMind MCP tools, served by the integrated MCP server
  * (Streamable HTTP, {@code POST /mcp}). Every tool delegates to the same
  * {@link SceneDomainService} the REST controllers use — there is no
  * duplicated business logic here, only argument shaping and result shaping.
@@ -461,6 +461,36 @@ public class SceneMcpTools {
       out.put("revision", checkpoint.scene().getRevision());
       out.put("description", description == null ? "" : description);
       out.put("createdAt", checkpoint.version().getCreatedAt().toString());
+      return out.toString();
+    });
+  }
+
+  // ---- 9. update_lighting ----
+
+  @Tool(name = "update_lighting",
+      description = "Update a scene's lighting: ambient and/or directional light (intensity, color, position, shadows). Only the supplied lighting fields change; every unspecified field is preserved. Returns the applied lighting and the updated revision.")
+  public String updateLighting(ToolContext toolContext,
+      @ToolParam(description = "UUID of the scene") String sceneId,
+      @ToolParam(description = "Lighting object, e.g. {\"ambient\": {\"intensity\": 0.9, \"color\": \"#ffd9a0\"}, \"directional\": {\"intensity\": 1.0, \"color\": \"#fff2dd\", \"position\": [5, 8, 5], \"castShadow\": true}}; at least one of ambient/directional is required") Map<String, Object> lighting,
+      @ToolParam(description = "Current scene revision; stale values are rejected") int expectedRevision) {
+    return guard("update_lighting", sceneId, () -> {
+      UUID id = parseUuid(sceneId, "sceneId");
+      UUID owner = ownerId(toolContext);
+      if (lighting == null || lighting.isEmpty())
+        throw toolError("INVALID_ARGUMENT", "lighting is required and must be a non-empty object with ambient and/or directional", 400);
+      for (String key : lighting.keySet()) {
+        if (!key.equals("ambient") && !key.equals("directional"))
+          throw toolError("INVALID_ARGUMENT", "lighting may only contain 'ambient' and 'directional', got '" + key + "'", 400);
+        if (!(lighting.get(key) instanceof Map))
+          throw toolError("INVALID_ARGUMENT", "lighting." + key + " must be an object", 400);
+      }
+      JsonNode lightingNode = mapper.valueToTree(lighting);
+      Scene scene = domain.updateLighting(id, owner, expectedRevision, lightingNode);
+      JsonNode applied = domain.toResponse(scene).state().path("lighting");
+      ObjectNode out = mapper.createObjectNode();
+      out.put("sceneId", id.toString());
+      out.put("revision", scene.getRevision());
+      out.set("lighting", applied);
       return out.toString();
     });
   }
