@@ -5,6 +5,114 @@ pushes happen on Sai's approval, same gate as SyncSpace).
 Main: `5643467` (Day 2 complete + verified, 2026-11-30).
 GitHub main is at `5b934409` (Day 1 pushed 2026-11-30 ~02:12 EST, issues
 #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2 has NOT been pushed yet.
+Agent work (this branch, `feature/agent-orchestrator`, from `ca45bb1`):
+see "Agent orchestrator + genuine MCP client" below; NOT pushed.
+
+## Agent orchestrator + genuine MCP client (verified 2026-11-30)
+
+Backend-only; no GitHub push, no issues/PRs. Full suite: **68 tests,
+0 failures** (58 baseline + 10 new).
+
+- **Config** (`scenemind.agent`, all env-overridable): max-tool-calls 25,
+  max-iterations 25, run-timeout 300s, mcp-base-url (default
+  `http://[::1]:8080` — the backend's own `/mcp`), max-validation-rounds
+  3. Ollama settings stay under `spring.ai.ollama` (model `qwen2.5:7b`,
+  temperature 0.2).
+- **Persistence (Flyway V3):** `agent_runs` gains summary, error,
+  started/finished at, duration_ms, tool_call_count; `agent_tool_calls`
+  gains status (`OK`/`ERROR`), duration_ms, error. Entities `AgentRun`
+  (+ `AgentRunStatus`: QUEUED, RUNNING, VALIDATING, COMPLETED, FAILED,
+  CANCELLED, PARTIALLY_COMPLETED) and `AgentToolCall` + repositories.
+- **Genuine MCP client** (`agent/McpAgentClient.java`): a real
+  `McpSyncClient` over Streamable HTTP to the backend's own `/mcp`,
+  authenticated with the calling user's JWT as Bearer — one client per
+  run, closed when the run ends. Discovers the live tools
+  (`tools/list`) and executes only through `client.callTool`; the agent
+  NEVER calls `SceneDomainService` / `SceneMcpTools` directly. Tool
+  results are parsed as text JSON; `isError` results and transport
+  failures/timeouts come back as structured outcomes, never exceptions.
+  Verified over the real protocol (`McpAgentClientTest`): discover 9
+  tools, context → search → add → validate → save, persisted scene
+  confirmed via REST GET; stale revision is a structured outcome.
+- **Orchestrator** (`agent/AgentRunService.java`, async on a dedicated
+  bounded daemon pool `agentRunExecutor`, 2 core / 4 max): mark RUNNING
+  → discover tools → loop the model (one structured decision per turn:
+  `CALL_TOOL` or `DONE`) → validate each decision against the
+  *discovered* schemas (unknown tool, missing required arg, wrong type,
+  unknown property → recorded failed attempt, never executed) →
+  execute via the MCP client, one persisted `AgentToolCall` row per
+  attempt. Repeated identical failed calls are aborted before execution
+  with a warning. `STALE_REVISION` triggers an automatic
+  `get_scene_context` re-read. On `DONE` the orchestrator calls
+  `validate_layout` itself (status `VALIDATING`); VALID → COMPLETED,
+  issues → up to 3 correction rounds, issues remaining →
+  `PARTIALLY_COMPLETED` with the issues listed. Budgets
+  (max-tool-calls / max-iterations / run timeout) end the run as
+  `PARTIALLY_COMPLETED` / `FAILED` with a clear summary. Cancellation
+  is cooperative (flag + immediate `CANCELLED` row; 409 once terminal)
+  and per-run locks keep a cancel from being overwritten by a stale
+  save. No chain-of-thought is persisted; no secrets/tokens are logged
+  or stored.
+- **Model seam** (`agent/AgentLlmClient.java`): the model returns one
+  structured decision per turn, so tests inject a stub (no Ollama
+  calls). The production `OllamaAgentLlmClient` renders the discovered
+  tool schemas into the prompt and parses the JSON-envelope fallback
+  (`{"action":"CALL_TOOL",…}` / `{"action":"DONE",…}`); a reply with no
+  JSON envelope is treated as a prose `DONE` summary. Native Spring AI
+  tool calling is deliberately not used: the envelope keeps every
+  decision inspectable before execution. Ollama unreachable → the run
+  ends `FAILED` with an error starting "Ollama is unavailable" (same
+  wording family as the chat 503); `POST /api/v1/agent/chat` keeps its
+  existing fail-soft 503.
+- **System prompt** (`AgentRunService.SYSTEM_PROMPT`, exact rules in
+  `docs/agent-runs.md`): inspect first with `get_scene_context`;
+  meters/radians; only real asset IDs from `search_assets`; always the
+  current revision as `expectedRevision`; respect room bounds; never
+  remove unrelated objects; validate and correct collisions; never
+  claim success when a tool failed; explain what the tools cannot do;
+  end with a concise summary.
+- **REST APIs** (`agent/AgentRunController.java`, all owner-scoped via
+  the scene's project, cross-owner → 404): `POST
+  /api/v1/scenes/{sceneId}/agent-runs` → 202 `QUEUED`;
+  `GET /api/v1/agent-runs/{runId}`; `POST
+  /api/v1/agent-runs/{runId}/cancel` → 200 `CANCELLED`, 409 if terminal;
+  `GET /api/v1/agent-runs/{runId}/tools` (arguments/result as JSON
+  objects); `GET /api/v1/scenes/{sceneId}/agent-runs` (list).
+- **Ninth MCP tool `update_lighting`** (`mcp/SceneMcpTools.java`):
+  wraps `SceneDomainService.updateLighting` (ambient/directional merge
+  + schema re-validation) with the same revision guard and structured
+  errors; e.g. warm lighting is ambient `#ffd9a0` at 0.9 with
+  directional `#fff2dd`. Tool discovery, REST listing and verification
+  tests now expect 9 tools; `docs/mcp-tools.md` §9 documents it.
+- **Tests:** `AgentRunApiTest` (5: Ollama down → 202 → `FAILED` with
+  the clear error, rows persisted, no tool calls; cross-owner 404;
+  cancel-on-terminal 409; blank prompt 400; scene run list),
+  `AgentRunOrchestratorTest` (3, stubbed LLM, real MCP: stops at
+  max-tool-calls=3; invalid args + unknown tool recorded, not executed,
+  scene untouched at revision 0; cancel of a `RUNNING` run keeps the
+  tool calls made so far), `McpAgentClientTest` (1),
+  `McpServerToolsTest.updateLightingHappyPathAndErrors` (1).
+  Full docs: `docs/agent-runs.md`.
+- **Bugs found and fixed during agent verification:**
+  1. **Run deleted mid-run → FK violation:** deleting a project while
+     a run was executing made the run thread's next tool-call insert
+     fail on `agent_tool_calls_agent_run_id_fkey` (logged as an ERROR).
+     The orchestrator now aborts quietly when its run row disappears
+     (`RunGoneException`, loop-top `existsById` check).
+  2. **Cancel test left Tomcat's graceful shutdown waiting 30s:** the
+     run thread's MCP client session (GET `/mcp` stream) was still open
+     when the test tore the project down, so shutdown waited out its
+     30s grace period (`Surefire is going to kill self fork JVM`). The
+     cancel test now lets the run thread finish its post-cancel
+     validation and close its MCP client before deleting the project;
+     the wait is gone. The agent executor's threads are daemon, so
+     background runs can never keep the JVM alive after shutdown.
+  3. **Pre-existing, not fixed:** the MCP client's long-lived GET
+     `/mcp` stream requests are denied by Spring Security
+     (`AuthorizationDeniedException`, "response is already committed")
+     even though POSTs with the same request customizer succeed — 32
+     occurrences in one `McpVerificationClientTest` run, which predates
+     the agent work. Tools work; the noise is unchanged.
 
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
@@ -202,12 +310,12 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 58, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.**
+Backend `cd backend && ./mvnw test` — **Tests run: 68, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (58 at Day 2 + 10 agent.)
 
 | Test class | Tests | Covers |
 |---|---|---|
-| `FlywayMigrationTest` | 1 | All 7 tables exist, Flyway history, `scenes.state` is JSONB |
+| `FlywayMigrationTest` | 1 | All 7 tables exist, Flyway history, `scenes.state` is JSONB, V3 agent-run columns |
 | `AuthAndProjectTest` | 5 | Register/login, duplicate 409, unauth 403, wrong password 401, cross-owner 404 |
 | `SceneApiTest` | 5 | Create/get/save rev 0→1 + version rows, stale 409, invalid 400, sceneId mismatch 400, asset create |
 | `HealthEndpointTest` | 2 | Health endpoint (postgres/redis UP, ollama DOWN), actuator health |
@@ -215,9 +323,12 @@ Errors: 0, Skipped: 0. BUILD SUCCESS.**
 | `SceneDomainServiceTest` | 7 | add/update/remove object, stale 409 + currentRevision, invalid input 400s, room build + replace, material/lighting |
 | `SpatialValidationServiceTest` | 14 | sofa–sofa collision, floor contact, lamp-on-table, out-of-bounds, wall hit, invalid scale, unknown asset, non-finite coords, floating, partial support, architectural exclusion, candidate free spot / null in full room / null without floor |
 | `SceneObjectApiTest` | 8 | full object lifecycle over HTTP, structured 409, invalid 400s, room + validate, collision over HTTP, project-scoped mirror, catalog (15 items, sofa dims, category filter), cross-owner 404 + Day 1 PUT compat |
-| `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 8 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 8 from the live registry; unauthenticated MCP + REST access rejected |
-| `McpServerToolsTest` | 12 | All 8 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404 |
+| `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 9 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 9 from the live registry; unauthenticated MCP + REST access rejected |
+| `McpServerToolsTest` | 13 | All 9 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404, warm-lighting apply + partial-update preservation |
 | `McpVerificationClientTest` | 1 | 10-step verification sequence over the real protocol |
+| `McpAgentClientTest` | 1 | Agent's genuine MCP client over the real protocol: discover 9 tools, context → search → add → validate → save, persisted scene confirmed via REST; stale revision is a structured outcome |
+| `AgentRunApiTest` | 5 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
+| `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 
 Frontend `cd frontend && npm test -- --watch=false` — **Tests: 79
 passed, 0 failed (11 files).** Build passes (`npm run build`).
@@ -295,9 +406,11 @@ regressions (9), spawn-placement (12).
   Maven TLS to the plain-HTTP proxy port). Durable copy:
   `~/workspace/goals/scenemind-ai-in-5-days/hidden_files/mvn-settings-fixed.xml`
   → restore with `sudo cp <that file> /root/.m2/settings.xml`.
-- Agent runs / tool calls: tables exist; no endpoints yet (Day 3).
-  Assets: no file upload yet. WebSocket: no business events yet
-  (Day 4).
+- Agent runs / tool calls: endpoints now exist (async orchestrator +
+  genuine MCP client, see "Agent orchestrator" above); no live-model
+  round-trip has run here yet — Ollama is still absent in this VM, so
+  the model behavior is covered by stubbed-LLM tests only. Assets: no
+  file upload yet. WebSocket: no business events yet (Day 4).
 
 ## Commits (main `5643467`, from Day 1 main `63139fe`)
 

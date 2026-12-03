@@ -400,7 +400,7 @@ POST /mcp  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVers
 
 POST /mcp  {"jsonrpc":"2.0","method":"notifications/initialized"}  → 202
 POST /mcp  {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...8 tools...}]}}
+  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...8 tools at the time...}]}}
   → tools: ['remove_object', 'update_object', 'add_object', 'create_room', 'get_scene_context', 'search_assets', 'validate_layout', 'save_scene']
 
 tools/call get_scene_context   → revision 0, objects []          (isError=false)
