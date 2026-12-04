@@ -6,8 +6,6 @@ import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scenemind.assets.CatalogAsset;
 import com.scenemind.assets.CatalogAssetService;
-import com.scenemind.common.ActiveAgentRunException;
-import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.common.SceneValidator;
 import com.scenemind.common.StaleRevisionException;
 import com.scenemind.scenes.Scene;
@@ -503,18 +501,10 @@ public class SceneMcpTools {
    * Runs a tool body, translating domain exceptions into structured MCP
    * errors and logging the call. The transport context (not the model) owns
    * the identity; the model only ever supplies scene/object arguments.
-   *
-   * <p>The body runs inside {@link AgentExecutionContext#runAsAgent}, so
-   * the domain service's active-run guard treats every MCP tool call as
-   * agent-initiated: the agent's own mutations are never blocked by its
-   * own run, while human REST mutations on the same scene are rejected
-   * with 409 ACTIVE_AGENT_RUN. The flag is set on the tool-execution
-   * thread and the domain call happens synchronously inside it (see
-   * {@link AgentExecutionContext} for the thread-safety argument).
    */
   private String guard(String tool, String sceneId, Supplier<String> body) {
     try {
-      String result = AgentExecutionContext.runAsAgent(body);
+      String result = body.get();
       log.info("mcp tool={} sceneId={} ok", tool, sceneId);
       return result;
     } catch (McpToolException e) {
@@ -529,17 +519,6 @@ public class SceneMcpTools {
 
   private McpToolException translate(RuntimeException e) {
     if (e instanceof McpToolException m) return m;
-    if (e instanceof ActiveAgentRunException a) {
-      // Defensive: agent calls bypass the guard, so this only fires if a
-      // second run's tools hit the scene while another run is active.
-      ObjectNode err = mapper.createObjectNode();
-      ObjectNode inner = err.putObject("error");
-      inner.put("code", "ACTIVE_AGENT_RUN");
-      inner.put("message", a.getMessage());
-      inner.put("status", 409);
-      inner.put("runId", a.getRunId().toString());
-      return new McpToolException(err.toString());
-    }
     if (e instanceof StaleRevisionException s) {
       ObjectNode err = mapper.createObjectNode();
       ObjectNode inner = err.putObject("error");

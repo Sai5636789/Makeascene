@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.scenemind.agent.AgentLlmClient.Decision;
 import com.scenemind.agent.AgentLlmClient.Turn;
-import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.scenes.Scene;
 import com.scenemind.scenes.SceneDomainService;
 import org.slf4j.Logger;
@@ -30,8 +29,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The agent orchestrator: runs a user prompt against one scene asynchronously.
  *
- * <p>Flow per run: write a pre-run checkpoint (so the pre-run state is
- * always restorable) → mark RUNNING → build a per-run genuine MCP client (the
+ * <p>Flow per run: mark RUNNING → build a per-run genuine MCP client (the
  * calling user's JWT as Bearer) → discover the live tools → loop: ask the
  * model for one structured decision, validate it against the <em>discovered</em>
  * schemas, execute it <em>only</em> through the MCP client, persist an
@@ -39,12 +37,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code validate_layout} itself (status VALIDATING); VALID → COMPLETED,
  * issues → the model gets up to {@code max-validation-rounds} correction
  * rounds; issues remaining afterwards → PARTIALLY_COMPLETED with the issues
- * listed; tool failures → FAILED. A COMPLETED run writes a post-run
- * checkpoint, so the post-run state is itself a restore point. Checkpoints
- * run as the agent (they bypass the active-run guard — the run itself is
- * active while they execute); a failed pre-run checkpoint fails the run
- * before the model is consulted, while a failed post-run checkpoint is
- * logged and never overturns a COMPLETED run.
+ * listed; tool failures → FAILED.
  *
  * <p>Hard rules, enforced here (not trusted to the model):
  * <ul>
@@ -202,18 +195,6 @@ public class AgentRunService {
     String error = null;
 
     try (McpAgentClient mcp = McpAgentClient.connect(props.getMcpBaseUrl(), jwt)) {
-      // Checkpoint BEFORE the run starts, so the pre-run state is always
-      // recoverable (restore endpoint) even if the run fails, is cancelled
-      // or times out. Runs as the agent: this run is already RUNNING, so an
-      // unmarked checkpoint would trip the active-run guard on itself. A
-      // failure here aborts the run before the model is consulted.
-      Scene current = scenes.get(sceneId, ownerId);
-      try {
-        AgentExecutionContext.runAsAgent(() ->
-            scenes.checkpoint(sceneId, ownerId, current.getRevision(), "Checkpoint before agent run " + runId));
-      } catch (Exception e) {
-        throw new IllegalStateException("Pre-run checkpoint failed: " + rootMessage(e), e);
-      }
       List<McpAgentClient.DiscoveredTool> tools = mcp.listTools();
       Map<String, McpAgentClient.DiscoveredTool> byName = new HashMap<>();
       for (McpAgentClient.DiscoveredTool t : tools) byName.put(t.name(), t);
@@ -312,19 +293,6 @@ public class AgentRunService {
     }
     if (!warnings.isEmpty() && summary != null) {
       summary += " Warnings: " + String.join(" ", warnings);
-    }
-    if (outcome == AgentRunStatus.COMPLETED) {
-      // Checkpoint AFTER a successful run, so the post-run state is itself
-      // a restore point. Best-effort: the run already succeeded, so a
-      // checkpoint failure is logged, never reported as a run failure.
-      try {
-        Scene current = scenes.get(sceneId, ownerId);
-        AgentExecutionContext.runAsAgent(() ->
-            scenes.checkpoint(sceneId, ownerId, current.getRevision(),
-                "Checkpoint after agent run " + runId + " (COMPLETED)"));
-      } catch (Exception e) {
-        log.warn("agent run={} post-run checkpoint failed (run stays COMPLETED): {}", runId, rootMessage(e));
-      }
     }
     finishRun(runId, outcome, summary, error, toolCallCount);
     log.info("agent run={} finished status={} toolCalls={}", runId, outcome, toolCallCount);
