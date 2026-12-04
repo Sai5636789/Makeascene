@@ -2,6 +2,7 @@ import { Component, effect, ElementRef, inject, OnDestroy, signal, ViewChild } f
 import { RenderingService } from '../../core/services/rendering.service';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 import { Scene } from '../../core/models/scene';
 
 /**
@@ -30,10 +31,13 @@ export class ViewportComponent implements OnDestroy {
 
   private readonly state = inject(SceneStateService);
   private readonly sync = inject(SceneSyncService);
+  private readonly realtime = inject(RealtimeService);
   private readonly rendering = new RenderingService();
 
   readonly webglOk = signal(true);
   private lastSyncedSceneId: string | null = null;
+  /** Serialized form of each object at its last sync — unchanged objects are skipped. */
+  private readonly lastSynced = new Map<string, string>();
 
   constructor() {
     // Selection sync: hierarchy/properties -> viewport.
@@ -47,6 +51,12 @@ export class ViewportComponent implements OnDestroy {
       if (!this.rendering.webglAvailable) return;
       if (mode === 'select') this.rendering.setGizmoMode(null);
       else this.rendering.setGizmoMode(mode);
+    });
+    // Active-run lock: detach the gizmo so no drag can start while the
+    // agent is working (camera focus/orbit still work — they mutate nothing).
+    effect(() => {
+      const locked = this.realtime.agentRunActive();
+      if (locked && this.rendering.webglAvailable) this.rendering.setGizmoMode(null);
     });
     // Hide-walls sync: room panel toggle -> renderer wall override.
     effect(() => {
@@ -64,7 +74,14 @@ export class ViewportComponent implements OnDestroy {
       onSelect: (id) => this.state.select(id),
       onTransform: (id, position, rotation, scale) => this.state.applyTransform(id, position, rotation, scale),
       // Persist once, when the drag finishes — never on every mousemove.
+      // A drag that ends after an agent run started is not persisted:
+      // the local transform stays unsaved (dirty) rather than fighting
+      // the agent's changes on the server.
       onTransformEnd: (id, position, rotation, scale) => {
+        if (this.realtime.agentRunActive()) {
+          this.sync.showToast('Agent run in progress — the move was not saved.', 'error');
+          return;
+        }
         void this.sync.persistTransform(id, position, rotation, scale);
       },
     });
@@ -77,18 +94,24 @@ export class ViewportComponent implements OnDestroy {
     if (this.lastSyncedSceneId !== scene.sceneId) {
       this.rendering.loadScene(scene);
       this.lastSyncedSceneId = scene.sceneId;
+      this.lastSynced.clear();
+      for (const obj of scene.objects) this.lastSynced.set(obj.id, JSON.stringify(obj));
       return;
     }
-    const seen = new Set<string>();
+    // Incremental: only objects whose document actually changed are
+    // re-applied to the renderer — a live event for one object never
+    // rebuilds or re-touches the rest of the scene.
     for (const obj of scene.objects) {
-      seen.add(obj.id);
+      const signature = JSON.stringify(obj);
+      if (this.lastSynced.get(obj.id) === signature) continue;
+      this.lastSynced.set(obj.id, signature);
       this.rendering.updateObject(obj);
     }
     // Removals are handled by the editor calling removeObject directly.
-    void seen;
   }
 
   removeObject(id: string): void {
+    this.lastSynced.delete(id);
     this.rendering.removeObject(id);
   }
 

@@ -1,6 +1,8 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { SceneStateService } from '../../core/services/scene-state.service';
+import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 
 @Component({
   selector: 'app-hierarchy',
@@ -32,6 +34,7 @@ import { SceneStateService } from '../../core/services/scene-state.service';
             <button
               class="icon-btn"
               type="button"
+              [disabled]="locked()"
               [attr.aria-label]="(obj.visible ? 'Hide ' : 'Show ') + obj.name"
               [attr.title]="obj.visible ? 'Hide object' : 'Show object'"
               (click)="toggleVisibility($event, obj.id)"
@@ -39,6 +42,7 @@ import { SceneStateService } from '../../core/services/scene-state.service';
             <button
               class="icon-btn danger"
               type="button"
+              [disabled]="locked()"
               [attr.aria-label]="'Delete ' + obj.name"
               title="Delete object"
               (click)="deleteObject($event, obj.id)"
@@ -72,7 +76,14 @@ import { SceneStateService } from '../../core/services/scene-state.service';
 })
 export class HierarchyComponent {
   readonly state = inject(SceneStateService);
+  private readonly sync = inject(SceneSyncService);
+  private readonly realtime = inject(RealtimeService);
   readonly filter = signal('');
+
+  /** True while an agent run is active — hide/delete are disabled. */
+  locked(): boolean {
+    return this.realtime.agentRunActive();
+  }
 
   readonly filteredObjects = computed(() => {
     const q = this.filter().trim().toLowerCase();
@@ -83,11 +94,15 @@ export class HierarchyComponent {
 
   toggleVisibility(event: Event, id: string): void {
     event.stopPropagation();
+    if (this.locked()) return;
     this.state.toggleVisibility(id);
+    const updated = this.state.objects().find((o) => o.id === id);
+    if (updated) void this.sync.persistObjectPatch(id, { visible: updated.visible });
   }
 
   deleteObject(event: Event, id: string): void {
     event.stopPropagation();
-    this.state.deleteObject(id);
+    if (this.locked()) return;
+    void this.sync.deleteObject(id);
   }
 }

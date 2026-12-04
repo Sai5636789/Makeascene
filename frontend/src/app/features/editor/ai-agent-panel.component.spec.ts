@@ -1,10 +1,11 @@
 import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi } from 'vitest';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { AiAgentPanelComponent, SUGGESTED_AGENT_PROMPTS } from './ai-agent-panel.component';
 import { AgentRun, AgentService, AgentToolCall } from '../../core/services/agent.service';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { AgentRealtimeEvent, RealtimeService } from '../../core/services/realtime.service';
 import { newEmptyScene } from '../../core/models/scene';
 
 const SCENE_ID = '00000000-0000-4000-8000-000000000001';
@@ -50,19 +51,30 @@ function setup() {
   const sync = {
     reloadScene: vi.fn(() => Promise.resolve()),
     showToast: vi.fn(),
+    getProjectId: vi.fn(() => 'project-1'),
+  };
+  const agentEvents = new Subject<AgentRealtimeEvent>();
+  const realtime = {
+    agentEvents$: agentEvents.asObservable(),
+    isConnected: vi.fn(() => false),
+    lastAgentEventAgeMs: vi.fn(() => Number.POSITIVE_INFINITY),
+    noteRunStatus: vi.fn(),
+    connect: vi.fn(),
+    agentRunActive: () => false,
   };
   TestBed.configureTestingModule({
     imports: [AiAgentPanelComponent],
     providers: [
       { provide: AgentService, useValue: agent },
       { provide: SceneSyncService, useValue: sync },
+      { provide: RealtimeService, useValue: realtime },
     ],
   });
   const state = TestBed.inject(SceneStateService);
   state.loadScene(newEmptyScene(SCENE_ID, 'Test Scene'));
   const fixture = TestBed.createComponent(AiAgentPanelComponent);
   fixture.detectChanges();
-  return { fixture, agent, sync, state, component: fixture.componentInstance };
+  return { fixture, agent, sync, realtime, agentEvents, state, component: fixture.componentInstance };
 }
 
 describe('AiAgentPanelComponent', () => {
@@ -201,6 +213,120 @@ describe('AiAgentPanelComponent', () => {
     component.prompt.set('   ');
     component.send();
     expect(agent.startRun).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('toasts "Scene updated by the agent." only for a COMPLETED run', async () => {
+    const { fixture, agent, sync, component } = setup();
+    agent.getRun.mockReturnValue(
+      of(
+        baseRun({
+          status: 'COMPLETED',
+          summary: 'Built a living room.',
+          toolCallCount: 2,
+          durationMs: 12400,
+        }),
+      ),
+    );
+    component.prompt.set('Create a living room');
+    component.send();
+    component.refreshRun();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.showToast).toHaveBeenCalledWith('Scene updated by the agent.');
+    fixture.destroy();
+  });
+
+  it('does NOT toast "Scene updated by the agent." for a FAILED run with 0 tool calls', async () => {
+    const { fixture, agent, sync, component } = setup();
+    agent.getRun.mockReturnValue(
+      of(
+        baseRun({
+          status: 'FAILED',
+          error: 'Ollama is unavailable: connection refused at http://localhost:11434',
+          toolCallCount: 0,
+          durationMs: 850,
+        }),
+      ),
+    );
+    agent.getRunTools.mockReturnValue(of([]));
+    component.prompt.set('Create a living room');
+    component.send();
+    component.refreshRun();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.showToast).not.toHaveBeenCalledWith('Scene updated by the agent.');
+    expect(sync.showToast).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('updates the run live from a socket AGENT_COMPLETED event and confirms it with one REST fetch', async () => {
+    const { fixture, agent, sync, agentEvents, component } = setup();
+    agent.getRun.mockReturnValue(
+      of(
+        baseRun({
+          status: 'COMPLETED',
+          summary: 'Built a living room.',
+          toolCallCount: 1,
+          durationMs: 5000,
+        }),
+      ),
+    );
+    component.prompt.set('Create a living room');
+    component.send();
+    fixture.detectChanges();
+    agentEvents.next({
+      eventType: 'AGENT_COMPLETED',
+      runId: 'run-1',
+      sceneId: SCENE_ID,
+      status: 'COMPLETED',
+      toolCallCount: 1,
+      durationMs: 5000,
+      summary: 'Built a living room.',
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(agent.getRun).toHaveBeenCalledWith('run-1');
+    expect(component.run()?.status).toBe('COMPLETED');
+    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.showToast).toHaveBeenCalledWith('Scene updated by the agent.');
+    fixture.destroy();
+  });
+
+  it('merges a TOOL_COMPLETED event into the tool list without a REST poll', () => {
+    const { fixture, agent, agentEvents, component } = setup();
+    component.prompt.set('Create a living room');
+    component.send();
+    agentEvents.next({
+      eventType: 'TOOL_COMPLETED',
+      runId: 'run-1',
+      sceneId: SCENE_ID,
+      toolName: 'create_room',
+      toolCallId: 'tool-9',
+      toolStatus: 'OK',
+      durationMs: 120,
+      toolCallCount: 1,
+    });
+    expect(component.tools()).toHaveLength(1);
+    expect(component.tools()[0].toolName).toBe('create_room');
+    expect(component.tools()[0].status).toBe('OK');
+    expect(agent.getRun).not.toHaveBeenCalled();
+    fixture.destroy();
+  });
+
+  it('skips a poll tick while the socket is live and delivering, and polls again when it goes quiet', () => {
+    const { fixture, agent, realtime, component } = setup();
+    component.prompt.set('Create a living room');
+    component.send();
+    (realtime.isConnected as unknown as { mockReturnValue: (v: boolean) => void }).mockReturnValue(true);
+    (realtime.lastAgentEventAgeMs as unknown as { mockReturnValue: (v: number) => void }).mockReturnValue(100);
+    component.refreshRun();
+    expect(agent.getRun).not.toHaveBeenCalled();
+    (realtime.lastAgentEventAgeMs as unknown as { mockReturnValue: (v: number) => void }).mockReturnValue(20_000);
+    component.refreshRun();
+    expect(agent.getRun).toHaveBeenCalledWith('run-1');
     fixture.destroy();
   });
 });

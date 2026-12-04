@@ -2,7 +2,7 @@ import { JsonPipe } from '@angular/common';
 import { Component, inject, OnDestroy, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { HttpErrorResponse } from '@angular/common/http';
-import { forkJoin } from 'rxjs';
+import { forkJoin, Subscription } from 'rxjs';
 import {
   AgentRun,
   AgentService,
@@ -13,6 +13,7 @@ import {
 } from '../../core/services/agent.service';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { AgentRealtimeEvent, RealtimeService } from '../../core/services/realtime.service';
 
 /** Suggested prompts shown as clickable chips — the verification prompts. */
 export const SUGGESTED_AGENT_PROMPTS: readonly string[] = [
@@ -34,6 +35,15 @@ const POLL_INTERVAL_MS = 2000;
  * stopping at a terminal status. When the run reaches a terminal state
  * the authoritative scene is reloaded once so the viewport shows what
  * the agent built.
+ *
+ * Live updates: when the realtime socket is connected, AGENT_* and TOOL_*
+ * events update the panel as they arrive and the poll ticks are skipped
+ * while the socket keeps delivering (an event for this run within the
+ * last 10 s). If the socket drops or goes quiet, the next poll tick
+ * runs the REST refresh instead — polling is the status-recovery
+ * fallback, not a second live channel. A terminal state seen over the
+ * socket is confirmed with one REST fetch (authoritative summary,
+ * error, duration, and full tool records) before the scene reloads.
  *
  * Honest degraded state: with Ollama down the run goes
  * QUEUED → RUNNING → FAILED and the panel shows the backend's
@@ -92,6 +102,12 @@ const POLL_INTERVAL_MS = 2000;
             }
             <span class="meta">{{ current.toolCallCount }} tool call{{ current.toolCallCount === 1 ? '' : 's' }}</span>
             <span class="meta">{{ formatDuration(current.durationMs) }}</span>
+            @if (isActive()) {
+              <span class="meta">{{ realtime.isConnected() ? 'live updates' : 'polling for updates' }}</span>
+            }
+            @if (activeToolName()) {
+              <span class="meta">Running: {{ activeToolName() }}</span>
+            }
           </p>
           <p class="run-prompt">“{{ current.prompt }}”</p>
 
@@ -204,6 +220,7 @@ export class AiAgentPanelComponent implements OnDestroy {
   private readonly agent = inject(AgentService);
   private readonly state = inject(SceneStateService);
   private readonly sync = inject(SceneSyncService);
+  readonly realtime = inject(RealtimeService);
 
   readonly suggestions = SUGGESTED_AGENT_PROMPTS;
   readonly prompt = signal('');
@@ -212,10 +229,22 @@ export class AiAgentPanelComponent implements OnDestroy {
   readonly sending = signal(false);
   readonly sendError = signal<string | null>(null);
   readonly pollError = signal<string | null>(null);
+  /** Tool currently executing, from a TOOL_STARTED event (cleared on completion). */
+  readonly activeToolName = signal<string | null>(null);
   private readonly expandedIds = signal<ReadonlySet<string>>(new Set());
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   /** Run id whose terminal state already triggered the one scene reload. */
   private sceneRefreshedFor: string | null = null;
+  private readonly agentEventsSub: Subscription;
+
+  constructor() {
+    // Live agent events arrive here whenever the socket is up; the
+    // handler ignores events for other scenes/runs. Polling (below)
+    // stays armed as the fallback and skips ticks while events flow.
+    this.agentEventsSub = this.realtime.agentEvents$.subscribe((event) =>
+      this.onAgentEvent(event),
+    );
+  }
 
   /** Scene the run targets (the scene currently open in the editor). */
   sceneId(): string | null {
@@ -266,7 +295,15 @@ export class AiAgentPanelComponent implements OnDestroy {
         this.run.set(started);
         this.tools.set([]);
         this.expandedIds.set(new Set());
+        this.activeToolName.set(null);
         this.sceneRefreshedFor = null;
+        this.realtime.noteRunStatus(started);
+        // The editor normally owns the socket; connect defensively if it
+        // is down so live events still reach this run.
+        if (!isAgentRunTerminal(started.status) && !this.realtime.isConnected()) {
+          const projectId = this.sync.getProjectId();
+          if (projectId) this.realtime.connect(projectId, sceneId);
+        }
         if (isAgentRunTerminal(started.status)) {
           this.onTerminal(started);
         } else {
@@ -287,6 +324,7 @@ export class AiAgentPanelComponent implements OnDestroy {
     this.agent.cancelRun(current.id).subscribe({
       next: (cancelled) => {
         this.run.set(cancelled);
+        this.activeToolName.set(null);
         this.onTerminal(cancelled);
       },
       error: (err: unknown) => {
@@ -299,16 +337,128 @@ export class AiAgentPanelComponent implements OnDestroy {
 
   ngOnDestroy(): void {
     this.stopPolling();
+    this.agentEventsSub.unsubscribe();
+  }
+
+  /**
+   * Live agent event from the socket. Events for another scene or run
+   * only update the active-run lock; events for the current run update
+   * the panel immediately. A terminal event is confirmed with one REST
+   * fetch so the summary, error, duration, and full tool records are
+   * authoritative before the scene reloads.
+   */
+  onAgentEvent(event: AgentRealtimeEvent): void {
+    const current = this.run();
+    if (event.sceneId && event.sceneId !== this.sceneId()) return;
+    if (!current || event.runId !== current.id) {
+      if (event.status && !isAgentRunTerminal(event.status)) {
+        this.realtime.noteRunStatus({ id: event.runId, status: event.status } as AgentRun);
+      }
+      return;
+    }
+    switch (event.eventType) {
+      case 'TOOL_STARTED':
+        if (event.toolName) this.activeToolName.set(event.toolName);
+        break;
+      case 'TOOL_COMPLETED':
+      case 'TOOL_FAILED':
+        if (event.toolName && this.activeToolName() === event.toolName) {
+          this.activeToolName.set(null);
+        }
+        this.upsertLiveTool(event);
+        break;
+      case 'AGENT_STARTED':
+      case 'AGENT_COMPLETED':
+      case 'AGENT_FAILED':
+      case 'AGENT_CANCELLED': {
+        this.activeToolName.set(null);
+        const status = event.status ?? current.status;
+        const merged: AgentRun = {
+          ...current,
+          status,
+          toolCallCount: event.toolCallCount ?? current.toolCallCount,
+          durationMs: event.durationMs ?? current.durationMs,
+          summary: event.summary ?? current.summary,
+          error: event.error ?? current.error,
+        };
+        this.run.set(merged);
+        this.realtime.noteRunStatus(merged);
+        if (isAgentRunTerminal(status)) {
+          this.stopPolling();
+          this.fetchFinalState(current.id);
+        }
+        break;
+      }
+    }
+  }
+
+  /**
+   * Merge a finished tool call from a TOOL_COMPLETED/FAILED event into
+   * the tool list. The event carries the final status and duration; any
+   * field it omits stays as the REST fetch on terminal will fill it in.
+   */
+  private upsertLiveTool(event: AgentRealtimeEvent): void {
+    if (!event.toolCallId || !event.toolName || !event.toolStatus) return;
+    const record: AgentToolCall = {
+      id: event.toolCallId,
+      toolName: event.toolName,
+      arguments: event.arguments ?? {},
+      result: event.result ?? null,
+      status: event.toolStatus,
+      durationMs: event.durationMs ?? null,
+      error: event.error ?? null,
+      createdAt: new Date().toISOString(),
+    };
+    this.tools.update((tools) => {
+      const index = tools.findIndex((t) => t.id === record.id);
+      if (index === -1) return [...tools, record];
+      const next = [...tools];
+      next[index] = record;
+      return next;
+    });
+    const current = this.run();
+    if (current && event.toolCallCount !== undefined && event.toolCallCount > current.toolCallCount) {
+      this.run.set({ ...current, toolCallCount: event.toolCallCount });
+    }
+  }
+
+  /**
+   * One authoritative REST refresh (run + tools) after a terminal event
+   * seen over the socket. Falls back to the merged run if the fetch
+   * fails, so the terminal state still reloads the scene.
+   */
+  private fetchFinalState(runId: string): void {
+    forkJoin({
+      run: this.agent.getRun(runId),
+      tools: this.agent.getRunTools(runId),
+    }).subscribe({
+      next: ({ run, tools }) => {
+        this.run.set(run);
+        this.tools.set(tools);
+        this.pollError.set(null);
+        this.onTerminal(run);
+      },
+      error: () => {
+        const current = this.run();
+        if (current) this.onTerminal(current);
+      },
+    });
   }
 
   /**
    * One poll tick: refresh the run and its tool calls together. Exposed
    * (not private) so tests can drive a tick deterministically without
-   * waiting on the 2 s timer.
+   * waiting on the 2 s timer. Skipped while the socket is connected and
+   * has delivered an event for this run within the last 10 s — the
+   * socket is the live channel then, and polling is only the fallback
+   * that resumes when the socket drops or goes quiet.
    */
   refreshRun(): void {
     const current = this.run();
     if (!current || isAgentRunTerminal(current.status)) return;
+    if (this.realtime.isConnected() && this.realtime.lastAgentEventAgeMs(current.id) < 10_000) {
+      return;
+    }
     forkJoin({
       run: this.agent.getRun(current.id),
       tools: this.agent.getRunTools(current.id),
@@ -317,6 +467,7 @@ export class AiAgentPanelComponent implements OnDestroy {
         this.run.set(run);
         this.tools.set(tools);
         this.pollError.set(null);
+        this.realtime.noteRunStatus(run);
         if (isAgentRunTerminal(run.status)) {
           this.stopPolling();
           this.onTerminal(run);
@@ -348,15 +499,24 @@ export class AiAgentPanelComponent implements OnDestroy {
    * Terminal state reached: stop polling and reload the authoritative
    * scene once so the viewport shows what the agent built. Guarded by
    * run id so a second terminal observation (e.g. a late poll) never
-   * reloads twice for the same run.
+   * reloads twice for the same run. The "Scene updated by the agent."
+   * toast is only for runs that actually changed the scene (COMPLETED /
+   * PARTIALLY_COMPLETED) — a FAILED or CANCELLED run with no tool calls
+   * changed nothing and must not claim it did.
    */
   private onTerminal(run: AgentRun): void {
     this.stopPolling();
+    this.activeToolName.set(null);
+    this.realtime.noteRunStatus(run);
     if (this.sceneRefreshedFor === run.id) return;
     this.sceneRefreshedFor = run.id;
     void this.sync
       .reloadScene()
-      .then(() => this.sync.showToast('Scene updated by the agent.'))
+      .then(() => {
+        if (run.status === 'COMPLETED' || run.status === 'PARTIALLY_COMPLETED') {
+          this.sync.showToast('Scene updated by the agent.');
+        }
+      })
       .catch(() => this.sync.showToast('Agent run finished, but the scene could not be reloaded.', 'error'));
   }
 
