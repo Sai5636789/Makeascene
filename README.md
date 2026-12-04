@@ -26,7 +26,9 @@ docker compose -f infrastructure/docker-compose.yml up --build
 
 - Backend: http://localhost:8080 — health: `GET /api/v1/health`
 - Frontend: http://localhost:4200
-- Postgres: localhost:5432, Redis: localhost:6379
+- Postgres: localhost:5432, Redis: localhost:6379 (both bound to
+  `127.0.0.1` in Compose — reachable from the host, never exposed on the
+  LAN; only the backend and frontend ports are published beyond the host)
 
 **Demo account** (seeded automatically on first backend start):
 `demo@scenemind.local` / `DemoPass123!` — opens the "Demo Studio" project

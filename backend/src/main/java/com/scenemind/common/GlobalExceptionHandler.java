@@ -40,6 +40,11 @@ public class GlobalExceptionHandler {
     return ResponseEntity.status(HttpStatus.CONFLICT)
         .body(StaleRevisionBody.of(ex.getMessage(), ex.getCurrentRevision(), req.getRequestURI()));
   }
+  @ExceptionHandler(ActiveAgentRunException.class)
+  public ResponseEntity<ActiveAgentRunBody> handleActiveAgentRun(ActiveAgentRunException ex, HttpServletRequest req) {
+    return ResponseEntity.status(HttpStatus.CONFLICT)
+        .body(ActiveAgentRunBody.of(ex.getMessage(), ex.getSceneId(), ex.getRunId(), req.getRequestURI()));
+  }
   @ExceptionHandler(ResponseStatusException.class)
   public ResponseEntity<ApiError> handleStatus(ResponseStatusException ex, HttpServletRequest req) {
     return error(HttpStatus.valueOf(ex.getStatusCode().value()), ex.getReason() == null ? ex.getMessage() : ex.getReason(), req);

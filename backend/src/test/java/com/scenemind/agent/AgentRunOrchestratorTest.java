@@ -154,12 +154,14 @@ class AgentRunOrchestratorTest {
     assertEquals("validate_layout", tools.get(2).path("toolName").asText());
     assertEquals("OK", tools.get(2).path("status").asText());
 
-    // Nothing was executed: the scene is still at revision 0 with no objects.
+    // Nothing was executed: the scene still has no objects — but the run
+    // itself wrote its pre-run checkpoint (rev 0 → 1) and its post-run
+    // checkpoint (rev 1 → 2), so the revision is 2, not 0.
     MvcResult scene = mvc.perform(get("/api/v1/scenes/" + ctx.sceneId())
             .header("Authorization", "Bearer " + ctx.token()))
         .andExpect(status().isOk()).andReturn();
     JsonNode sceneBody = M.readTree(scene.getResponse().getContentAsString());
-    assertEquals(0, sceneBody.path("revision").asInt());
+    assertEquals(2, sceneBody.path("revision").asInt());
     assertEquals(0, sceneBody.path("state").path("objects").size());
   }
 
