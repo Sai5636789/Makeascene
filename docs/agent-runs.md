@@ -215,7 +215,7 @@ with a warm directional `#fff2dd`.
 
 ```bash
 cd backend
-./mvnw test                                  # full suite (68 tests)
+./mvnw test                                  # full suite (80 tests)
 ./mvnw -Dtest='AgentRunApiTest,AgentRunOrchestratorTest,McpAgentClientTest' test
 ```
 
