@@ -7,6 +7,9 @@ import com.scenemind.assets.CatalogAssetService;
 import com.scenemind.common.SceneValidator;
 import com.scenemind.common.StaleRevisionException;
 import com.scenemind.projects.ProjectService;
+import com.scenemind.realtime.SceneEvent;
+import com.scenemind.realtime.SceneEventPublisher;
+import com.scenemind.realtime.SceneEventType;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,13 +37,14 @@ public class SceneDomainService {
   private final ProjectService projects;
   private final SceneValidator validator;
   private final CatalogAssetService catalog;
+  private final SceneEventPublisher events;
   private final ObjectMapper mapper = new ObjectMapper();
 
   public SceneDomainService(SceneRepository scenes, SceneVersionRepository versions,
                             ProjectService projects, SceneValidator validator,
-                            CatalogAssetService catalog) {
+                            CatalogAssetService catalog, SceneEventPublisher events) {
     this.scenes = scenes; this.versions = versions; this.projects = projects;
-    this.validator = validator; this.catalog = catalog;
+    this.validator = validator; this.catalog = catalog; this.events = events;
   }
 
   public record RoomCreation(Scene scene, List<UUID> objectIds, List<String> names) {}
@@ -66,6 +70,11 @@ public class SceneDomainService {
     Scene persisted = persist(scene, doc);
     SceneVersion version = versions.findTopBySceneIdOrderByRevisionDesc(scene.getId())
         .orElseThrow(() -> new IllegalStateException("No version row for checkpoint of scene " + sceneId));
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.put("revision", persisted.getRevision());
+    payload.put("checkpointId", version.getId().toString());
+    if (description != null) payload.put("description", description);
+    publish(SceneEventType.SCENE_SAVED, persisted, null, null, payload);
     return new Checkpoint(persisted, version);
   }
 
@@ -125,7 +134,14 @@ public class SceneDomainService {
     checkRevision(scene, clientRevision);
     ObjectNode updated = doc.deepCopy();
     updated.put("name", scene.getName());
-    return persist(scene, updated);
+    Scene persisted = persist(scene, updated);
+    ObjectNode updatedPayload = SceneEvent.newPayload();
+    updatedPayload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, updatedPayload);
+    ObjectNode savedPayload = SceneEvent.newPayload();
+    savedPayload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_SAVED, persisted, null, null, savedPayload);
+    return persisted;
   }
 
   // ---- object mutations ----
@@ -152,7 +168,9 @@ public class SceneDomainService {
     validateObject(obj);
     ((ArrayNode) doc.path("objects")).add(obj);
     validateDocument(doc);
-    return new ObjectResult(persist(scene, doc), obj);
+    Scene persisted = persist(scene, doc);
+    publish(SceneEventType.OBJECT_ADDED, persisted, null, id, obj.deepCopy());
+    return new ObjectResult(persisted, obj);
   }
 
   /** Patches one object; unspecified properties are preserved. Returns the persisted scene. */
@@ -177,7 +195,11 @@ public class SceneDomainService {
     });
     validateObject(obj);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    JsonNode updatedObject = persistedObject(persisted, objectId);
+    publish(SceneEventType.OBJECT_UPDATED, persisted, null, objectId,
+        updatedObject == null ? patch.deepCopy() : updatedObject.deepCopy());
+    return persisted;
   }
 
   /** Removes one object. Returns the persisted scene. */
@@ -186,6 +208,7 @@ public class SceneDomainService {
     Scene scene = get(sceneId, ownerId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
+    JsonNode removedObject = findObject(doc, objectId);
     ArrayNode objects = (ArrayNode) doc.path("objects");
     boolean removed = false;
     for (int i = 0; i < objects.size(); i++) {
@@ -197,7 +220,12 @@ public class SceneDomainService {
     }
     if (!removed) throw new NoSuchElementException("Object not found: " + objectId);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.put("objectId", objectId.toString());
+    if (removedObject != null) payload.put("name", removedObject.path("name").asText(""));
+    publish(SceneEventType.OBJECT_REMOVED, persisted, null, objectId, payload);
+    return persisted;
   }
 
   /** Replaces an object's material (merged over the existing one). Returns the persisted scene. */
@@ -214,7 +242,11 @@ public class SceneDomainService {
     obj.set("material", merged);
     validateObject(obj);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    JsonNode updatedObject = persistedObject(persisted, objectId);
+    publish(SceneEventType.OBJECT_UPDATED, persisted, null, objectId,
+        updatedObject == null ? obj.deepCopy() : updatedObject.deepCopy());
+    return persisted;
   }
 
   /** Replaces/merges the scene lighting block. Returns the persisted scene. */
@@ -237,7 +269,12 @@ public class SceneDomainService {
     });
     doc.set("lighting", merged);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.set("lighting", merged.deepCopy());
+    payload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, payload);
+    return persisted;
   }
 
   // ---- room construction (see docs/scene-schema.md for the convention) ----
@@ -288,7 +325,15 @@ public class SceneDomainService {
           new double[]{Math.PI / 2, 0, 0}, dims(mapper.createObjectNode().put("width", width).put("height", depth)), wallMat));
     }
     validateDocument(doc);
-    return new RoomCreation(persist(scene, doc), ids, names);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    ArrayNode idsNode = payload.putArray("objectIds");
+    ids.forEach(id -> idsNode.add(id.toString()));
+    ArrayNode namesNode = payload.putArray("names");
+    names.forEach(namesNode::add);
+    payload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, payload);
+    return new RoomCreation(persisted, ids, names);
   }
 
   private UUID addRoomObject(ArrayNode objects, List<String> names, String name, String type,
@@ -340,6 +385,24 @@ public class SceneDomainService {
   }
 
   // ---- shared helpers ----
+
+  // ---- realtime events ----
+
+  /**
+   * Publishes one event for the persisted scene. Called only after
+   * {@link #persist} succeeds, still inside the transaction — the
+   * publisher defers delivery until after commit, so a later rollback in
+   * the same transaction emits nothing.
+   */
+  private void publish(SceneEventType type, Scene scene, UUID runId, UUID objectId, JsonNode payload) {
+    events.publish(SceneEvent.create(type, scene.getProjectId(), scene.getId(),
+        runId, objectId, scene.getRevision(), payload));
+  }
+
+  /** Reads one object back out of a persisted scene's stored document. */
+  private JsonNode persistedObject(Scene scene, UUID objectId) {
+    return findObject(parseState(scene), objectId);
+  }
 
   /** The one persistence path: bump revision server-side, store state, write a version row. */
   private Scene persist(Scene scene, ObjectNode doc) {
