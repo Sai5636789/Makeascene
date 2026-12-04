@@ -9,7 +9,7 @@ import {
 import { createObjectId, newAssetObject, SceneStateService } from './scene-state.service';
 import { AssetDefinition } from '../assets/asset-catalog';
 import { findFreeSpawnPosition } from '../utils/spatial-placement';
-import { SceneObject, Vec3 } from '../models/scene';
+import { Scene, SceneObject, Vec3 } from '../models/scene';
 
 export interface Toast {
   message: string;
@@ -31,7 +31,7 @@ const NO_FREE_SPOT_TOAST = 'No free spot found — placed at the default positio
  * - On 400 the server message is shown; on network failure the user is
  *   told the backend is unreachable. Nothing fails silently.
  *
- * The full-document Save button keeps using PUT via ApiService directly.
+ * The full-document Save button goes through the same queue (saveScene).
  */
 @Injectable({ providedIn: 'root' })
 export class SceneSyncService {
@@ -44,6 +44,28 @@ export class SceneSyncService {
   private projectId = '';
   private sceneId = '';
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /**
+   * Serial mutation queue: scene mutations (add/patch/delete/duplicate,
+   * room, save) run strictly one at a time, each reading the current
+   * revision only when it starts. Without this, two mutations fired in
+   * the same tick — e.g. a properties-panel change event on blur racing
+   * a Duplicate click — both carried the same expectedRevision; one won
+   * and the other got a 409, or a 500 when both passed the stale check
+   * and collided on the scene_versions unique key. Reads (reloadScene)
+   * stay outside the queue so a 409 handler running inside a queued
+   * mutation cannot deadlock waiting on itself.
+   */
+  private mutationQueue: Promise<unknown> = Promise.resolve();
+
+  private enqueue<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.mutationQueue.then(work, work);
+    this.mutationQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
 
   setContext(projectId: string, sceneId: string): void {
     this.projectId = projectId;
@@ -80,6 +102,10 @@ export class SceneSyncService {
    * reloaded scene, and retries once.
    */
   async addAsset(asset: AssetDefinition): Promise<SceneObject | null> {
+    return this.enqueue(() => this.doAddAsset(asset));
+  }
+
+  private async doAddAsset(asset: AssetDefinition): Promise<SceneObject | null> {
     const scene = this.state.scene();
     if (!scene) {
       this.showToast('No scene loaded — cannot add the asset.', 'error');
@@ -129,6 +155,15 @@ export class SceneSyncService {
    * server's message is shown instead.
    */
   async persistTransform(id: string, position: Vec3, rotation: Vec3, scale: Vec3): Promise<void> {
+    return this.enqueue(() => this.doPersistTransform(id, position, rotation, scale));
+  }
+
+  private async doPersistTransform(
+    id: string,
+    position: Vec3,
+    rotation: Vec3,
+    scale: Vec3,
+  ): Promise<void> {
     try {
       const res = await firstValueFrom(
         this.api.patchSceneObject(this.sceneId, id, this.state.revision(), {
@@ -152,6 +187,10 @@ export class SceneSyncService {
    * immediately instead of waiting for a full-document Save.
    */
   async persistObjectPatch(id: string, patch: Partial<SceneObject>): Promise<void> {
+    return this.enqueue(() => this.doPersistObjectPatch(id, patch));
+  }
+
+  private async doPersistObjectPatch(id: string, patch: Partial<SceneObject>): Promise<void> {
     try {
       const res = await firstValueFrom(
         this.api.patchSceneObject(this.sceneId, id, this.state.revision(), patch),
@@ -170,6 +209,10 @@ export class SceneSyncService {
    * .../objects with the current expectedRevision.
    */
   async duplicateObject(id: string): Promise<SceneObject | null> {
+    return this.enqueue(() => this.doDuplicateObject(id));
+  }
+
+  private async doDuplicateObject(id: string): Promise<SceneObject | null> {
     const source = this.state.scene()?.objects.find((o) => o.id === id);
     if (!source) {
       this.showToast('Could not duplicate — the object was not found.', 'error');
@@ -198,6 +241,10 @@ export class SceneSyncService {
 
   /** Delete one object via DELETE. On 409, see persistTransform. */
   async deleteObject(id: string): Promise<void> {
+    return this.enqueue(() => this.doDeleteObject(id));
+  }
+
+  private async doDeleteObject(id: string): Promise<void> {
     try {
       const res = await firstValueFrom(
         this.api.deleteSceneObject(this.sceneId, id, this.state.revision()),
@@ -215,6 +262,10 @@ export class SceneSyncService {
    * and wall objects render from the authoritative document.
    */
   async createRoom(req: Omit<RoomRequest, 'expectedRevision'>): Promise<boolean> {
+    return this.enqueue(() => this.doCreateRoom(req));
+  }
+
+  private async doCreateRoom(req: Omit<RoomRequest, 'expectedRevision'>): Promise<boolean> {
     try {
       const res = await firstValueFrom(
         this.api.createRoom(this.sceneId, { ...req, expectedRevision: this.state.revision() }),
@@ -234,6 +285,10 @@ export class SceneSyncService {
    * (one revision per step), then create the new room.
    */
   async replaceRoom(req: Omit<RoomRequest, 'expectedRevision'>): Promise<boolean> {
+    return this.enqueue(() => this.doReplaceRoom(req));
+  }
+
+  private async doReplaceRoom(req: Omit<RoomRequest, 'expectedRevision'>): Promise<boolean> {
     const oldIds = [...this.state.roomObjectIds()];
     for (const id of oldIds) {
       try {
@@ -249,7 +304,21 @@ export class SceneSyncService {
       }
     }
     this.state.clearRoomObjectIds(this.sceneId);
-    return this.createRoom(req);
+    return this.doCreateRoom(req);
+  }
+
+  /**
+   * Full-document Save (PUT) through the same serial queue, so a Save
+   * click can never race an in-flight incremental mutation: the PUT
+   * body is built from the local scene only when it starts, after any
+   * queued mutation has adopted its revision.
+   */
+  saveScene(): Promise<Scene> {
+    return this.enqueue(async () => {
+      const scene = this.state.scene();
+      if (!scene) throw new Error('No scene loaded — cannot save.');
+      return firstValueFrom(this.api.saveScene(this.projectId, scene));
+    });
   }
 
   /** POST .../validate; the caller renders the result (status/issues/suggestions). */
@@ -262,6 +331,10 @@ export class SceneSyncService {
    * position via PATCH. On 409, reloads and tells the user.
    */
   async applySuggestedPosition(objectId: string, position: Vec3): Promise<void> {
+    return this.enqueue(() => this.doApplySuggestedPosition(objectId, position));
+  }
+
+  private async doApplySuggestedPosition(objectId: string, position: Vec3): Promise<void> {
     try {
       const res = await firstValueFrom(
         this.api.patchSceneObject(this.sceneId, objectId, this.state.revision(), { position }),

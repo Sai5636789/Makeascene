@@ -92,6 +92,29 @@ describe('PropertiesPanelComponent', () => {
     expect(el.textContent).toContain('No object selected');
   });
 
+  it('does not persist a position edit that changes nothing (double change event)', () => {
+    const { fixture, sync } = setup();
+    const el = fixture.nativeElement as HTMLElement;
+    const posInputs = el.querySelectorAll('.vec3')[0].querySelectorAll('input');
+    const input = posInputs[0] as HTMLInputElement;
+    // Current X is 1; a change event carrying the same value (e.g. the
+    // native blur change after a programmatic one) must not PATCH.
+    input.value = '1';
+    input.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(sync.persistTransform).not.toHaveBeenCalled();
+  });
+
+  it('does not persist a rename that changes nothing', () => {
+    const { fixture, sync } = setup();
+    const el = fixture.nativeElement as HTMLElement;
+    const nameInput = el.querySelector('input[type="text"]') as HTMLInputElement;
+    nameInput.value = 'Box 1';
+    nameInput.dispatchEvent(new Event('change'));
+    fixture.detectChanges();
+    expect(sync.persistObjectPatch).not.toHaveBeenCalled();
+  });
+
   it('persists a position edit to the server via PATCH, not just locally', () => {
     const { fixture, state, sync } = setup();
     const el = fixture.nativeElement as HTMLElement;

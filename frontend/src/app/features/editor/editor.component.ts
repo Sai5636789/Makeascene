@@ -283,25 +283,27 @@ export class EditorComponent implements OnInit, OnDestroy {
     if (!scene || this.state.saving()) return;
     this.state.setSaving(true);
     this.state.setSaveError(null);
-    this.api.saveScene(this.projectId, scene).subscribe({
-      next: (saved) => {
+    // Through the sync queue so the PUT cannot race an in-flight
+    // incremental mutation (see SceneSyncService).
+    this.sync.saveScene().then(
+      (saved) => {
         this.state.setSaving(false);
         this.state.markSaved(saved);
       },
-      error: (err: HttpErrorResponse) => {
+      (err: unknown) => {
         this.state.setSaving(false);
-        if (err.status === 409) {
+        if (err instanceof HttpErrorResponse && err.status === 409) {
           this.state.setSaveError(
             'Save conflict (409): the scene changed on the server since you loaded it (stale revision). Reloading the latest version — your unsaved edits will be lost.',
           );
           this.loadScene();
-        } else if (err.status === 0) {
+        } else if (err instanceof HttpErrorResponse && err.status === 0) {
           this.state.setSaveError('Save failed — cannot reach the backend at localhost:8080.');
         } else {
           this.state.setSaveError('Save failed — the server returned an error.');
         }
       },
-    });
+    );
   }
 
   deleteSelected(): void {

@@ -1,7 +1,7 @@
 import { TestBed } from '@angular/core/testing';
 import { HttpErrorResponse } from '@angular/common/http';
 import { describe, expect, it, vi } from 'vitest';
-import { of, throwError } from 'rxjs';
+import { from, of, throwError, type Observable } from 'rxjs';
 import { SceneSyncService } from './scene-sync.service';
 import { ApiService } from './api.service';
 import { SceneStateService } from './scene-state.service';
@@ -10,6 +10,46 @@ import { newEmptyScene, Scene, SceneObject } from '../models/scene';
 
 function conflict(): HttpErrorResponse {
   return new HttpErrorResponse({ status: 409, statusText: 'Conflict', error: { currentRevision: 5 } });
+}
+
+/** The patchSceneObject mock's return shape, so a deferred mock type-checks against it. */
+type PatchResult = {
+  object: {
+    id: string;
+    name: string;
+    type: string;
+    position: number[];
+    rotation: number[];
+    scale: number[];
+    dimensions: { width: number; height: number; depth: number };
+    material: { color: string };
+    visible: boolean;
+  };
+  revision: number;
+};
+
+/** An Observable that only emits when `release` is called with the PATCH response. */
+function deferredPatch(): { observable: Observable<PatchResult>; release: (v: PatchResult) => void } {
+  let release!: (v: PatchResult) => void;
+  const observable = from(new Promise<PatchResult>((resolve) => { release = resolve; }));
+  return { observable, release: (v: PatchResult) => release(v) };
+}
+
+function patchedBox(id: string, position: number[]): PatchResult {
+  return {
+    object: {
+      id,
+      name: 'Box 1',
+      type: 'box',
+      position,
+      rotation: [0, 0, 0],
+      scale: [1, 1, 1],
+      dimensions: { width: 1, height: 1, depth: 1 },
+      material: { color: '#4a90d9' },
+      visible: true,
+    },
+    revision: 1,
+  };
 }
 
 function setup(scene = newEmptyScene('00000000-0000-4000-8000-000000000001', 'Test Scene')) {
@@ -42,6 +82,7 @@ function setup(scene = newEmptyScene('00000000-0000-4000-8000-000000000001', 'Te
     createRoom: vi.fn((_sceneId: string, _req: unknown) =>
       of({ objectIds: ['floor-1', 'wall-1'], room: {}, revision: 3 }),
     ),
+    saveScene: vi.fn((_projectId: string, scene: Scene) => of(scene)),
     validateScene: vi.fn(() => of({ status: 'VALID', issues: [], suggestions: [] })),
   };
   TestBed.configureTestingModule({
@@ -259,6 +300,46 @@ describe('SceneSyncService', () => {
     );
     expect(state.revision()).toBe(1);
     expect(state.selectedObject()?.visible).toBe(false);
+  });
+
+  it('serializes concurrent mutations so the second sees the first revision', async () => {
+    const { api, state, sync } = setup();
+    const obj = state.addObject('box');
+    // Hold the PATCH in flight so the duplicate is issued while it is pending.
+    const { observable, release } = deferredPatch();
+    api.patchSceneObject.mockImplementationOnce(() => observable);
+    const patchP = sync.persistTransform(obj.id, [1, 2, 3], [0, 0, 0], [1, 1, 1]);
+    const dupP = sync.duplicateObject(obj.id);
+    await new Promise((r) => setTimeout(r, 0));
+    // The duplicate must wait: no POST while the PATCH is still in flight.
+    expect(api.addSceneObject).not.toHaveBeenCalled();
+    release(patchedBox(obj.id, [1, 2, 3]));
+    await patchP;
+    const copy = await dupP;
+    expect(copy).not.toBeNull();
+    expect(api.addSceneObject).toHaveBeenCalledTimes(1);
+    // The duplicate carried the revision adopted from the PATCH, not the stale 0.
+    expect(api.addSceneObject.mock.calls[0][1]).toBe(1);
+    expect(state.revision()).toBe(2);
+    // The copy was built from the patched object, not the pre-patch one.
+    const posted = api.addSceneObject.mock.calls[0][2] as SceneObject;
+    expect(posted.position).toEqual([1.5, 2, 3]);
+  });
+
+  it('saveScene waits behind a queued mutation and sends the fresh revision', async () => {
+    const { api, state, sync } = setup();
+    const obj = state.addObject('box');
+    const { observable, release } = deferredPatch();
+    api.patchSceneObject.mockImplementationOnce(() => observable);
+    const patchP = sync.persistTransform(obj.id, [1, 2, 3], [0, 0, 0], [1, 1, 1]);
+    const saveP = sync.saveScene();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(api.saveScene).not.toHaveBeenCalled();
+    release(patchedBox(obj.id, [1, 2, 3]));
+    await patchP;
+    await saveP;
+    expect(api.saveScene).toHaveBeenCalledTimes(1);
+    expect((api.saveScene.mock.calls[0][1] as Scene).revision).toBe(1);
   });
 
   it('a non-stale 409 surfaces the server message and does NOT reload', async () => {

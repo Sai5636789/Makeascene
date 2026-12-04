@@ -180,6 +180,10 @@ export class PropertiesPanelComponent {
   rename(obj: SceneObject, name: string): void {
     if (this.locked()) return;
     const clean = name.trim() || 'Unnamed';
+    // A change event can fire twice for one edit (a programmatic
+    // change plus the native blur change); skip a no-op so no redundant
+    // PATCH races the next mutation.
+    if (clean === obj.name) return;
     this.state.renameObject(obj.id, clean);
     void this.sync.persistObjectPatch(obj.id, { name: clean });
   }
@@ -187,6 +191,7 @@ export class PropertiesPanelComponent {
   setVec(obj: SceneObject, field: 'position' | 'scale', axis: Axis, raw: string): void {
     const value = Number(raw);
     if (!Number.isFinite(value) || this.locked()) return;
+    if (round3(value) === obj[field][axis]) return;
     const vec: Vec3 = [...obj[field]];
     vec[axis] = round3(value);
     this.state.updateObject(obj.id, { [field]: vec });
@@ -202,6 +207,7 @@ export class PropertiesPanelComponent {
   setRotation(obj: SceneObject, axis: Axis, raw: string): void {
     const value = Number(raw);
     if (!Number.isFinite(value) || this.locked()) return;
+    if (round3(degToRad(value)) === obj.rotation[axis]) return;
     const vec: Vec3 = [...obj.rotation];
     vec[axis] = round3(degToRad(value));
     this.state.updateObject(obj.id, { rotation: vec });
@@ -212,6 +218,7 @@ export class PropertiesPanelComponent {
   setDimension(obj: SceneObject, key: keyof SceneObject['dimensions'], raw: string): void {
     const value = Number(raw);
     if (!Number.isFinite(value) || value <= 0 || this.locked()) return;
+    if (round3(value) === obj.dimensions[key]) return;
     this.state.updateObject(obj.id, { dimensions: { ...obj.dimensions, [key]: round3(value) } });
     void this.sync.persistObjectPatch(obj.id, {
       dimensions: { ...obj.dimensions, [key]: round3(value) },
