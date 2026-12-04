@@ -1,6 +1,5 @@
 # SceneMind AI — Backend
 
-**Repository:** https://github.com/Sai5636789/Makeascene (public; local-only build for now — pushes happen on Sai's approval)
 
 MCP-powered agentic AI platform for interactive 3D scene generation, spatial
 reasoning, and real-time editing. This worktree holds the Java backend (with
