@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Primary;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,8 +60,17 @@ class SceneVersionAndGuardTest {
   @TestConfiguration
   static class RecordingPublisherConfig {
     @Bean
+    @Primary
     SceneEventPublisher recordingPublisher() {
-      return event -> PUBLISHED.add(event);
+      // Subclass the real publisher and record instead of delivering:
+      // the real publish() defers to afterCommit, the recording is
+      // synchronous, which is what this test asserts on.
+      return new SceneEventPublisher(null) {
+        @Override
+        public void publish(SceneEvent event) {
+          PUBLISHED.add(event);
+        }
+      };
     }
   }
 
@@ -183,9 +193,12 @@ class SceneVersionAndGuardTest {
         after.get(0).path("revision").asInt(), after.get(1).path("revision").asInt(),
         after.get(2).path("revision").asInt(), after.get(3).path("revision").asInt()));
 
-    // VERSION_RESTORED was published exactly once, with the restore details.
-    assertEquals(1, PUBLISHED.size(), "one VERSION_RESTORED event");
-    SceneEvent event = PUBLISHED.get(0);
+    // VERSION_RESTORED was published exactly once, with the restore details
+    // (other mutations in this test also publish their own event types).
+    List<SceneEvent> restoredEvents = PUBLISHED.stream()
+        .filter(e -> e.eventType() == SceneEventType.VERSION_RESTORED).toList();
+    assertEquals(1, restoredEvents.size(), "one VERSION_RESTORED event");
+    SceneEvent event = restoredEvents.get(0);
     assertEquals(SceneEventType.VERSION_RESTORED, event.eventType());
     assertEquals(c.sceneId(), event.sceneId());
     assertEquals(c.projectId(), event.projectId());
@@ -196,7 +209,7 @@ class SceneVersionAndGuardTest {
     assertEquals(1, event.payload().path("restoredFromRevision").asInt());
     assertEquals(3, event.payload().path("newRevision").asInt());
     assertNotNull(event.eventId());
-    assertFalse(event.timestamp().isBlank());
+    assertNotNull(event.timestamp());
   }
 
   @Test
@@ -214,7 +227,9 @@ class SceneVersionAndGuardTest {
         .andExpect(status().isConflict()).andReturn();
     assertEquals("STALE_REVISION",
         M.readTree(stale.getResponse().getContentAsString()).path("code").asText());
-    assertEquals(0, PUBLISHED.size(), "a rejected restore publishes nothing");
+    assertEquals(0, PUBLISHED.stream()
+        .filter(e -> e.eventType() == SceneEventType.VERSION_RESTORED).count(),
+        "a rejected restore publishes no VERSION_RESTORED");
 
     mvc.perform(post("/api/v1/scenes/" + c.sceneId() + "/versions/" + UUID.randomUUID() + "/restore")
             .header("Authorization", "Bearer " + c.token())

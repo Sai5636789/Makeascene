@@ -4,9 +4,17 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scenemind.assets.CatalogAssetService;
+import com.scenemind.common.ActiveAgentRunException;
+import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.common.SceneValidator;
 import com.scenemind.common.StaleRevisionException;
 import com.scenemind.projects.ProjectService;
+import com.scenemind.realtime.SceneEvent;
+import com.scenemind.realtime.SceneEventPublisher;
+import com.scenemind.realtime.SceneEventType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,18 +37,24 @@ import java.util.UUID;
  */
 @Service
 public class SceneDomainService {
+  private static final Logger log = LoggerFactory.getLogger(SceneDomainService.class);
+
   private final SceneRepository scenes;
   private final SceneVersionRepository versions;
   private final ProjectService projects;
   private final SceneValidator validator;
   private final CatalogAssetService catalog;
+  private final ActiveAgentRunChecker activeRuns;
+  private final SceneEventPublisher events;
   private final ObjectMapper mapper = new ObjectMapper();
 
   public SceneDomainService(SceneRepository scenes, SceneVersionRepository versions,
                             ProjectService projects, SceneValidator validator,
-                            CatalogAssetService catalog) {
+                            CatalogAssetService catalog, ActiveAgentRunChecker activeRuns,
+                            SceneEventPublisher events) {
     this.scenes = scenes; this.versions = versions; this.projects = projects;
     this.validator = validator; this.catalog = catalog;
+    this.activeRuns = activeRuns; this.events = events;
   }
 
   public record RoomCreation(Scene scene, List<UUID> objectIds, List<String> names) {}
@@ -61,12 +75,86 @@ public class SceneDomainService {
     if (description != null && description.length() > 500)
       throw badRequest("description must be at most 500 characters");
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     Scene persisted = persist(scene, doc);
     SceneVersion version = versions.findTopBySceneIdOrderByRevisionDesc(scene.getId())
         .orElseThrow(() -> new IllegalStateException("No version row for checkpoint of scene " + sceneId));
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.put("revision", persisted.getRevision());
+    payload.put("checkpointId", version.getId().toString());
+    if (description != null) payload.put("description", description);
+    publish(SceneEventType.SCENE_SAVED, persisted, null, null, payload);
     return new Checkpoint(persisted, version);
+  }
+
+  /**
+   * Active-run guard: while an agent run is QUEUED, RUNNING or VALIDATING
+   * on this scene, human mutations are rejected with 409
+   * {@code ACTIVE_AGENT_RUN}. Agent-initiated calls (MCP tools via
+   * {@link AgentExecutionContext#runAsAgent} and the orchestrator's
+   * pre/post-run checkpoints) bypass it — the distinction is the execution
+   * context, not the caller identity, so a human can never smuggle a
+   * mutation through by calling a domain method directly. Read-only loads
+   * ({@link #get}) never check the guard.
+   */
+  public void checkHumanMutationAllowed(UUID sceneId) {
+    if (AgentExecutionContext.isAgentCall()) return;
+    activeRuns.activeRunIdForScene(sceneId).ifPresent(runId -> {
+      throw new ActiveAgentRunException(sceneId, runId);
+    });
+  }
+
+  /** Checkpoints (versions) for a scene, newest first. Owner-scoped; cross-owner reads as 404. */
+  public List<SceneVersion> listVersions(UUID sceneId, UUID ownerId) {
+    get(sceneId, ownerId);
+    return versions.findBySceneIdOrderByRevisionDesc(sceneId);
+  }
+
+  /**
+   * Restores a checkpoint as the current scene state — as a NEW revision,
+   * never by rewriting history: the restored document is persisted with a
+   * server-side revision bump and a fresh {@code scene_versions} row, so
+   * every version that existed before the restore is still there
+   * afterwards. This is also what editor Undo/Redo is built on (restore
+   * the previous version to undo; restore the undone-from version to
+   * redo). Owner-scoped (cross-owner → 404); a version from another scene
+   * reads as 404; a stale {@code expectedRevision} → 409 STALE_REVISION;
+   * an active agent run → 409 ACTIVE_AGENT_RUN. Broadcasts
+   * {@code VERSION_RESTORED} on success (best-effort: a publish failure
+   * never rolls the restore back).
+   */
+  @Transactional
+  public Scene restoreVersion(UUID sceneId, UUID versionId, UUID ownerId, int expectedRevision) {
+    Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
+    SceneVersion version = versions.findById(versionId)
+        .filter(v -> v.getSceneId().equals(sceneId))
+        .orElseThrow(() -> new NoSuchElementException("Scene version not found"));
+    checkRevision(scene, expectedRevision);
+    ObjectNode doc = parseState(version.getState());
+    doc.put("name", scene.getName());
+    Scene restored = persist(scene, doc);
+    publishVersionRestored(scene, version, restored);
+    return restored;
+  }
+
+  /**
+   * Broadcasts VERSION_RESTORED via the realtime publisher. Exactly one
+   * call site; a publish failure never rolls the restore back.
+   */
+  private void publishVersionRestored(Scene scene, SceneVersion restoredFrom, Scene restored) {
+    ObjectNode payload = mapper.createObjectNode();
+    payload.put("restoredFromVersionId", restoredFrom.getId().toString());
+    payload.put("restoredFromRevision", restoredFrom.getRevision());
+    payload.put("newRevision", restored.getRevision());
+    try {
+      publish(SceneEventType.VERSION_RESTORED, restored, null, null, payload);
+    } catch (RuntimeException e) {
+      // Broadcasting must never fail a restore that already persisted.
+      log.warn("VERSION_RESTORED publish failed for scene={} (restore kept): {}", scene.getId(), e.getMessage());
+    }
   }
 
   // ---- scene lifecycle (Day 1 semantics preserved) ----
@@ -117,6 +205,7 @@ public class SceneDomainService {
   @Transactional
   public Scene saveFullDocument(UUID projectId, UUID sceneId, UUID ownerId, JsonNode doc) {
     Scene scene = get(projectId, sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     List<String> errors = validator.validate(doc);
     if (!errors.isEmpty()) throw badRequest("Scene validation failed: " + String.join("; ", errors));
     if (!doc.path("sceneId").asText("").equals(scene.getId().toString()))
@@ -125,7 +214,14 @@ public class SceneDomainService {
     checkRevision(scene, clientRevision);
     ObjectNode updated = doc.deepCopy();
     updated.put("name", scene.getName());
-    return persist(scene, updated);
+    Scene persisted = persist(scene, updated);
+    ObjectNode updatedPayload = SceneEvent.newPayload();
+    updatedPayload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, updatedPayload);
+    ObjectNode savedPayload = SceneEvent.newPayload();
+    savedPayload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_SAVED, persisted, null, null, savedPayload);
+    return persisted;
   }
 
   // ---- object mutations ----
@@ -134,6 +230,7 @@ public class SceneDomainService {
   @Transactional
   public ObjectResult addObject(UUID sceneId, UUID ownerId, int expectedRevision, JsonNode object) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     if (object == null || !object.isObject()) throw badRequest("object must be a JSON object");
@@ -152,13 +249,16 @@ public class SceneDomainService {
     validateObject(obj);
     ((ArrayNode) doc.path("objects")).add(obj);
     validateDocument(doc);
-    return new ObjectResult(persist(scene, doc), obj);
+    Scene persisted = persist(scene, doc);
+    publish(SceneEventType.OBJECT_ADDED, persisted, null, id, obj.deepCopy());
+    return new ObjectResult(persisted, obj);
   }
 
   /** Patches one object; unspecified properties are preserved. Returns the persisted scene. */
   @Transactional
   public Scene updateObject(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId, JsonNode patch) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     ObjectNode obj = findObject(doc, objectId);
@@ -177,15 +277,21 @@ public class SceneDomainService {
     });
     validateObject(obj);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    JsonNode updatedObject = persistedObject(persisted, objectId);
+    publish(SceneEventType.OBJECT_UPDATED, persisted, null, objectId,
+        updatedObject == null ? patch.deepCopy() : updatedObject.deepCopy());
+    return persisted;
   }
 
   /** Removes one object. Returns the persisted scene. */
   @Transactional
   public Scene removeObject(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
+    JsonNode removedObject = findObject(doc, objectId);
     ArrayNode objects = (ArrayNode) doc.path("objects");
     boolean removed = false;
     for (int i = 0; i < objects.size(); i++) {
@@ -197,13 +303,19 @@ public class SceneDomainService {
     }
     if (!removed) throw new NoSuchElementException("Object not found: " + objectId);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.put("objectId", objectId.toString());
+    if (removedObject != null) payload.put("name", removedObject.path("name").asText(""));
+    publish(SceneEventType.OBJECT_REMOVED, persisted, null, objectId, payload);
+    return persisted;
   }
 
   /** Replaces an object's material (merged over the existing one). Returns the persisted scene. */
   @Transactional
   public Scene updateMaterial(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId, JsonNode material) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     ObjectNode obj = findObject(doc, objectId);
@@ -214,13 +326,18 @@ public class SceneDomainService {
     obj.set("material", merged);
     validateObject(obj);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    JsonNode updatedObject = persistedObject(persisted, objectId);
+    publish(SceneEventType.OBJECT_UPDATED, persisted, null, objectId,
+        updatedObject == null ? obj.deepCopy() : updatedObject.deepCopy());
+    return persisted;
   }
 
   /** Replaces/merges the scene lighting block. Returns the persisted scene. */
   @Transactional
   public Scene updateLighting(UUID sceneId, UUID ownerId, int expectedRevision, JsonNode lighting) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     if (lighting == null || !lighting.isObject()) throw badRequest("lighting must be a JSON object");
@@ -237,7 +354,12 @@ public class SceneDomainService {
     });
     doc.set("lighting", merged);
     validateDocument(doc);
-    return persist(scene, doc);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    payload.set("lighting", merged.deepCopy());
+    payload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, payload);
+    return persisted;
   }
 
   // ---- room construction (see docs/scene-schema.md for the convention) ----
@@ -253,6 +375,7 @@ public class SceneDomainService {
                                 double width, double depth, double height, double wallThickness,
                                 JsonNode floorMaterial, JsonNode wallMaterial, boolean ceiling) {
     Scene scene = get(sceneId, ownerId);
+    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     if (!Double.isFinite(width) || !Double.isFinite(depth) || !Double.isFinite(height) || !Double.isFinite(wallThickness))
       throw badRequest("room width, depth, height and wallThickness must be finite numbers");
@@ -288,7 +411,15 @@ public class SceneDomainService {
           new double[]{Math.PI / 2, 0, 0}, dims(mapper.createObjectNode().put("width", width).put("height", depth)), wallMat));
     }
     validateDocument(doc);
-    return new RoomCreation(persist(scene, doc), ids, names);
+    Scene persisted = persist(scene, doc);
+    ObjectNode payload = SceneEvent.newPayload();
+    ArrayNode idsNode = payload.putArray("objectIds");
+    ids.forEach(id -> idsNode.add(id.toString()));
+    ArrayNode namesNode = payload.putArray("names");
+    names.forEach(namesNode::add);
+    payload.put("revision", persisted.getRevision());
+    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, payload);
+    return new RoomCreation(persisted, ids, names);
   }
 
   private UUID addRoomObject(ArrayNode objects, List<String> names, String name, String type,
@@ -341,6 +472,24 @@ public class SceneDomainService {
 
   // ---- shared helpers ----
 
+  // ---- realtime events ----
+
+  /**
+   * Publishes one event for the persisted scene. Called only after
+   * {@link #persist} succeeds, still inside the transaction — the
+   * publisher defers delivery until after commit, so a later rollback in
+   * the same transaction emits nothing.
+   */
+  private void publish(SceneEventType type, Scene scene, UUID runId, UUID objectId, JsonNode payload) {
+    events.publish(SceneEvent.create(type, scene.getProjectId(), scene.getId(),
+        runId, objectId, scene.getRevision(), payload));
+  }
+
+  /** Reads one object back out of a persisted scene's stored document. */
+  private JsonNode persistedObject(Scene scene, UUID objectId) {
+    return findObject(parseState(scene), objectId);
+  }
+
   /** The one persistence path: bump revision server-side, store state, write a version row. */
   private Scene persist(Scene scene, ObjectNode doc) {
     int next = scene.getRevision() + 1;
@@ -348,8 +497,19 @@ public class SceneDomainService {
     scene.setState(validator.write(doc));
     scene.setRevision(next);
     scene.touch();
-    scenes.save(scene);
-    saveVersion(scene);
+    try {
+      scenes.save(scene);
+      saveVersion(scene);
+      // Force the inserts now: two transactions that both passed
+      // checkRevision with the same expected revision would otherwise
+      // collide only at commit, surfacing as a 500 duplicate-key error
+      // on scene_versions(scene_id, revision). The loser gets a clean
+      // 409 instead — the winning transaction already holds revision
+      // {@code next}, so that is the current revision.
+      versions.flush();
+    } catch (DataIntegrityViolationException e) {
+      throw new StaleRevisionException(next - 1, next);
+    }
     return scene;
   }
 
@@ -365,7 +525,11 @@ public class SceneDomainService {
   }
 
   private ObjectNode parseState(Scene scene) {
-    JsonNode node = validator.parse(scene.getState());
+    return parseState(scene.getState());
+  }
+
+  private ObjectNode parseState(String state) {
+    JsonNode node = validator.parse(state);
     if (!node.isObject()) throw new IllegalStateException("Stored scene state is not an object");
     return (ObjectNode) node;
   }

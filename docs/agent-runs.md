@@ -56,6 +56,15 @@ Tool-call shape (`arguments`/`result` are JSON objects, not strings):
 
 ## How a run works (`AgentRunService`)
 
+0. **Pre-run checkpoint.** Before the model is consulted, the run writes
+   a checkpoint of the current scene (`scene_versions` row + revision
+   bump via `SceneDomainService.checkpoint`, as the agent — it bypasses
+   the active-run guard, since the run itself is already `RUNNING`).
+   The pre-run state is therefore always restorable, even if the run
+   fails, is cancelled or times out. A failed pre-run checkpoint fails
+   the run before any tool call. Note this bumps the scene revision even
+   for runs that fail immediately (e.g. Ollama down): a fresh scene goes
+   0 → 1 on the checkpoint alone.
 1. Mark `RUNNING` + `startedAt`.
 2. Build a per-run `McpAgentClient`: a real `McpSyncClient` over
    Streamable HTTP to `{scenemind.agent.mcp-base-url}/mcp` with the
@@ -85,12 +94,23 @@ Tool-call shape (`arguments`/`result` are JSON objects, not strings):
    Issues → the model gets the issues and up to `max-validation-rounds`
    correction rounds; issues remaining afterwards →
    `PARTIALLY_COMPLETED` with the issues listed.
-5. Cancellation is cooperative: `POST .../cancel` sets a flag and marks
+5. **Post-run checkpoint.** A `COMPLETED` run writes a checkpoint
+   afterwards, so the post-run state is itself a restore point. This is
+   best-effort: the run already succeeded, so a checkpoint failure is
+   logged and never overturns `COMPLETED`. `FAILED`, `CANCELLED` and
+   `PARTIALLY_COMPLETED` runs do **not** get a post-run checkpoint — the
+   pre-run checkpoint (step 0) is the restore point for those.
+6. Cancellation is cooperative: `POST .../cancel` sets a flag and marks
    the row `CANCELLED` immediately; the loop checks the flag between
    steps and stops promptly. A cancel never overwrites a terminal
    status, and a finishing run never overwrites `CANCELLED`.
 6. If the run row disappears mid-run (its project/scene was deleted),
    the loop aborts quietly instead of failing on the foreign key.
+7. While a run is active (`QUEUED` / `RUNNING` / `VALIDATING`), human
+   REST mutations on the scene are rejected with **409
+   `ACTIVE_AGENT_RUN`** (see `docs/api-contracts.md`); the agent's own
+   tool calls bypass the guard via the execution context. Checkpoints
+   and restores are covered by the same rule.
 
 No chain-of-thought is persisted: only decisions, tool calls, results,
 warnings and status. No secrets or tokens are ever logged or stored.
@@ -141,6 +161,26 @@ You are the SceneMind scene-building agent. You edit a 3D scene only by calling 
 | `mcp-base-url` | `AGENT_MCP_BASE_URL` | `http://[::1]:8080` | Base URL of the backend serving `/mcp` (no trailing path). |
 | `max-validation-rounds` | `AGENT_MAX_VALIDATION_ROUNDS` | 3 | `validate_layout` + correction rounds after `DONE`. |
 
+### Which `mcp-base-url` applies where
+
+The agent's MCP client connects to the backend's own `/mcp` over real
+HTTP, so the URL must resolve **from inside the backend's own process**:
+
+- **Local dev** (backend run directly, `./mvnw spring-boot:run`): the
+  default `http://[::1]:8080` applies. `[::1]` is deliberate — Java TCP
+  to `127.0.0.1` is intercepted in the build VM, so the loopback default
+  is IPv6 (see `AGENTS.md`).
+- **Docker Compose** (`infrastructure/docker-compose.yml`): the backend
+  service sets `AGENT_MCP_BASE_URL=http://backend:8080`. Inside Compose
+  the backend reaches itself by **service name** (`backend`), not by
+  loopback — `http://[::1]:8080` from inside the container would be the
+  container's own loopback, which does serve the backend, but the
+  service-name form is the explicit, Compose-idiomatic one and is what
+  the Compose file pins. The Compose value overrides the
+  `application.yml` default via the env var; nothing else changes.
+  Verify on the Mac: a run must go `QUEUED → RUNNING → …` (not fail at
+  MCP connect) when started under Compose.
+
 Ollama's own settings stay under `spring.ai.ollama` (`OLLAMA_BASE_URL`,
 `OLLAMA_MODEL`, default `qwen2.5:7b`, temperature 0.2).
 
@@ -175,7 +215,7 @@ with a warm directional `#fff2dd`.
 
 ```bash
 cd backend
-./mvnw test                                  # full suite (68 tests)
+./mvnw test                                  # full suite (80 tests)
 ./mvnw -Dtest='AgentRunApiTest,AgentRunOrchestratorTest,McpAgentClientTest' test
 ```
 
@@ -219,4 +259,13 @@ cd backend
 - The run's MCP client connects to `mcp-base-url` over real HTTP, so
   in Docker Compose that URL must resolve to the backend from inside
   its own container (the `[::1]:8080` default works for a local dev
-  run; verify in Compose on the Mac).
+  run; verify in Compose on the Mac). Compose now pins
+  `AGENT_MCP_BASE_URL=http://backend:8080` on the backend service — see
+  "Which `mcp-base-url` applies where" above.
+- **Concurrent runs on one scene are not rejected.** Starting a second
+  run while one is already active is allowed; both runs' tool calls
+  bypass the human-mutation guard (they are agent calls) and are
+  serialized only by the revision guard (`STALE_REVISION` + automatic
+  re-read). The guard protects humans from racing the agent, not agents
+  from racing each other. A follow-up could reject a second run creation
+  with 409 while one is active.
