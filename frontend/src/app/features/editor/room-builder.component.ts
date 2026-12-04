@@ -2,6 +2,7 @@ import { Component, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 
 /**
  * Room construction panel: width, depth, height, wall thickness, floor
@@ -61,16 +62,19 @@ import { SceneSyncService } from '../../core/services/scene-sync.service';
         <div class="confirm" role="alert">
           <p>A room already exists. Replace it? The old floor and walls will be deleted.</p>
           <div class="confirm-actions">
-            <button type="button" class="btn danger" (click)="create(true)" [disabled]="busy()">
+            <button type="button" class="btn danger" (click)="create(true)" [disabled]="busy() || locked()">
               {{ busy() ? 'Replacing…' : 'Replace room' }}
             </button>
             <button type="button" class="btn" (click)="confirmReplace.set(false)" [disabled]="busy()">Cancel</button>
           </div>
         </div>
       } @else {
-        <button type="button" class="btn primary" (click)="create(false)" [disabled]="busy() || !state.scene()">
+        <button type="button" class="btn primary" (click)="create(false)" [disabled]="busy() || !state.scene() || locked()">
           {{ busy() ? 'Creating…' : state.roomExists() ? 'Create new room' : 'Create room' }}
         </button>
+      }
+      @if (locked()) {
+        <p class="hint">Room changes are paused while an agent run is active.</p>
       }
     </div>
   `,
@@ -101,6 +105,7 @@ import { SceneSyncService } from '../../core/services/scene-sync.service';
 export class RoomBuilderComponent {
   readonly state = inject(SceneStateService);
   private readonly sync = inject(SceneSyncService);
+  private readonly realtime = inject(RealtimeService);
 
   readonly width = signal(6);
   readonly depth = signal(5);
@@ -118,13 +123,18 @@ export class RoomBuilderComponent {
     return `${b.width} × ${b.depth} m`;
   }
 
+  /** True while an agent run is active — room create/replace is disabled. */
+  locked(): boolean {
+    return this.realtime.agentRunActive();
+  }
+
   toggleHideWalls(event: Event): void {
     const checked = (event.target as HTMLInputElement).checked;
     this.state.setHideWalls(checked);
   }
 
   async create(confirmed: boolean): Promise<void> {
-    if (this.busy() || !this.state.scene()) return;
+    if (this.busy() || !this.state.scene() || this.locked()) return;
     if (this.state.roomExists() && !confirmed) {
       this.confirmReplace.set(true);
       return;

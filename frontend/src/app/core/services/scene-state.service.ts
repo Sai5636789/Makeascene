@@ -35,6 +35,11 @@ function uuid(): string {
   });
 }
 
+/** New client-side object id (UUID) — used by the sync service's duplicate flow. */
+export function createObjectId(): string {
+  return uuid();
+}
+
 /**
  * Single source of truth for scene state in the frontend.
  * The Three.js viewport, hierarchy, and properties panel all read/write
@@ -249,6 +254,32 @@ export class SceneStateService {
       };
     });
     this.selectedIdSignal.set(obj.id);
+  }
+
+  /**
+   * Insert or replace one object from a remote (live) event: no selection
+   * change and no dirty flag — the change came from elsewhere and is
+   * already persisted, so it must not steal the user's selection or mark
+   * their own edits unsaved.
+   */
+  applyRemoteObject(obj: SceneObject): void {
+    this.sceneSignal.update((s) => {
+      if (!s) return s;
+      const exists = s.objects.some((o) => o.id === obj.id);
+      return {
+        ...s,
+        objects: exists ? s.objects.map((o) => (o.id === obj.id ? { ...obj } : o)) : [...s.objects, { ...obj }],
+      };
+    });
+  }
+
+  /** Remove one object from a remote (live) event: no dirty flag. */
+  removeRemoteObject(id: string): void {
+    this.sceneSignal.update((s) => {
+      if (!s) return s;
+      return { ...s, objects: s.objects.filter((o) => o.id !== id) };
+    });
+    if (this.selectedIdSignal() === id) this.selectedIdSignal.set(null);
   }
 
   /**

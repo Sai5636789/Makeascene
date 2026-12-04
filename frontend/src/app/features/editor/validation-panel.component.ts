@@ -2,6 +2,7 @@ import { Component, computed, inject, signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 import {
   ServerValidationResult,
   ValidationIssueDto,
@@ -53,7 +54,8 @@ type ServerState = 'idle' | 'loading' | 'done' | 'error';
                 }
                 @if (suggestionFor(issue); as suggestion) {
                   <button type="button" class="suggest-btn" (click)="applySuggestion(suggestion)"
-                    [disabled]="applyingId() === suggestion.objectId">
+                    [disabled]="applyingId() === suggestion.objectId || locked()"
+                    [title]="locked() ? 'Paused while an agent run is active' : 'Move to suggested position'">
                     {{ applyingId() === suggestion.objectId ? 'Moving…' : 'Move to suggested position' }}
                   </button>
                 }
@@ -113,12 +115,18 @@ type ServerState = 'idle' | 'loading' | 'done' | 'error';
 export class ValidationPanelComponent {
   private readonly state = inject(SceneStateService);
   private readonly sync = inject(SceneSyncService);
+  private readonly realtime = inject(RealtimeService);
 
   readonly issues = computed(() => validateScene(this.state.scene()));
   readonly serverState = signal<ServerState>('idle');
   readonly serverResult = signal<ServerValidationResult | null>(null);
   readonly serverError = signal<string | null>(null);
   readonly applyingId = signal<string | null>(null);
+
+  /** True while an agent run is active — applying a fix is a mutation, so it is disabled. */
+  locked(): boolean {
+    return this.realtime.agentRunActive();
+  }
 
   selectIssue(objectId?: string): void {
     if (objectId) this.state.select(objectId);
@@ -158,6 +166,7 @@ export class ValidationPanelComponent {
   }
 
   async applySuggestion(suggestion: { objectId: string; position: [number, number, number] }): Promise<void> {
+    if (this.locked()) return;
     this.applyingId.set(suggestion.objectId);
     try {
       await this.sync.applySuggestedPosition(suggestion.objectId, suggestion.position);

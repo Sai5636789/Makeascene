@@ -4,22 +4,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scenemind.assets.CatalogAssetService;
-import com.scenemind.common.ActiveAgentRunException;
-import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.common.SceneValidator;
 import com.scenemind.common.StaleRevisionException;
 import com.scenemind.projects.ProjectService;
-import com.scenemind.realtime.SceneEvent;
-import com.scenemind.realtime.SceneEventPublisher;
-import com.scenemind.realtime.SceneEventType;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -38,24 +29,18 @@ import java.util.UUID;
  */
 @Service
 public class SceneDomainService {
-  private static final Logger log = LoggerFactory.getLogger(SceneDomainService.class);
-
   private final SceneRepository scenes;
   private final SceneVersionRepository versions;
   private final ProjectService projects;
   private final SceneValidator validator;
   private final CatalogAssetService catalog;
-  private final ActiveAgentRunChecker activeRuns;
-  private final ObjectProvider<SceneEventPublisher> eventPublisher;
   private final ObjectMapper mapper = new ObjectMapper();
 
   public SceneDomainService(SceneRepository scenes, SceneVersionRepository versions,
                             ProjectService projects, SceneValidator validator,
-                            CatalogAssetService catalog, ActiveAgentRunChecker activeRuns,
-                            ObjectProvider<SceneEventPublisher> eventPublisher) {
+                            CatalogAssetService catalog) {
     this.scenes = scenes; this.versions = versions; this.projects = projects;
     this.validator = validator; this.catalog = catalog;
-    this.activeRuns = activeRuns; this.eventPublisher = eventPublisher;
   }
 
   public record RoomCreation(Scene scene, List<UUID> objectIds, List<String> names) {}
@@ -76,92 +61,12 @@ public class SceneDomainService {
     if (description != null && description.length() > 500)
       throw badRequest("description must be at most 500 characters");
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     Scene persisted = persist(scene, doc);
     SceneVersion version = versions.findTopBySceneIdOrderByRevisionDesc(scene.getId())
         .orElseThrow(() -> new IllegalStateException("No version row for checkpoint of scene " + sceneId));
     return new Checkpoint(persisted, version);
-  }
-
-  /**
-   * Active-run guard: while an agent run is QUEUED, RUNNING or VALIDATING
-   * on this scene, human mutations are rejected with 409
-   * {@code ACTIVE_AGENT_RUN}. Agent-initiated calls (MCP tools via
-   * {@link AgentExecutionContext#runAsAgent} and the orchestrator's
-   * pre/post-run checkpoints) bypass it — the distinction is the execution
-   * context, not the caller identity, so a human can never smuggle a
-   * mutation through by calling a domain method directly. Read-only loads
-   * ({@link #get}) never check the guard.
-   */
-  public void checkHumanMutationAllowed(UUID sceneId) {
-    if (AgentExecutionContext.isAgentCall()) return;
-    activeRuns.activeRunIdForScene(sceneId).ifPresent(runId -> {
-      throw new ActiveAgentRunException(sceneId, runId);
-    });
-  }
-
-  /** Checkpoints (versions) for a scene, newest first. Owner-scoped; cross-owner reads as 404. */
-  public List<SceneVersion> listVersions(UUID sceneId, UUID ownerId) {
-    get(sceneId, ownerId);
-    return versions.findBySceneIdOrderByRevisionDesc(sceneId);
-  }
-
-  /**
-   * Restores a checkpoint as the current scene state — as a NEW revision,
-   * never by rewriting history: the restored document is persisted with a
-   * server-side revision bump and a fresh {@code scene_versions} row, so
-   * every version that existed before the restore is still there
-   * afterwards. This is also what editor Undo/Redo is built on (restore
-   * the previous version to undo; restore the undone-from version to
-   * redo). Owner-scoped (cross-owner → 404); a version from another scene
-   * reads as 404; a stale {@code expectedRevision} → 409 STALE_REVISION;
-   * an active agent run → 409 ACTIVE_AGENT_RUN. Broadcasts
-   * {@code VERSION_RESTORED} on success (best-effort: a publish failure
-   * never rolls the restore back, and no publisher bean yet — the
-   * realtime worker's wiring is pending — just logs and skips).
-   */
-  @Transactional
-  public Scene restoreVersion(UUID sceneId, UUID versionId, UUID ownerId, int expectedRevision) {
-    Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
-    SceneVersion version = versions.findById(versionId)
-        .filter(v -> v.getSceneId().equals(sceneId))
-        .orElseThrow(() -> new NoSuchElementException("Scene version not found"));
-    checkRevision(scene, expectedRevision);
-    ObjectNode doc = parseState(version.getState());
-    doc.put("name", scene.getName());
-    Scene restored = persist(scene, doc);
-    publishVersionRestored(scene, version, restored);
-    return restored;
-  }
-
-  /**
-   * Broadcasts VERSION_RESTORED via the realtime publisher (owned by the
-   * parallel realtime worker — see the stub types in
-   * {@code com.scenemind.realtime}). Exactly one call site, so swapping
-   * the stub for the real publisher at merge touches nothing else.
-   */
-  private void publishVersionRestored(Scene scene, SceneVersion restoredFrom, Scene restored) {
-    SceneEventPublisher publisher = eventPublisher.getIfAvailable();
-    if (publisher == null) {
-      log.info("no SceneEventPublisher bean yet (realtime wiring pending); VERSION_RESTORED not broadcast for scene={}", scene.getId());
-      return;
-    }
-    ObjectNode payload = mapper.createObjectNode();
-    payload.put("restoredFromVersionId", restoredFrom.getId().toString());
-    payload.put("restoredFromRevision", restoredFrom.getRevision());
-    payload.put("newRevision", restored.getRevision());
-    SceneEvent event = new SceneEvent(UUID.randomUUID(), SceneEventType.VERSION_RESTORED,
-        scene.getProjectId(), scene.getId(), null, null,
-        restored.getRevision(), Instant.now().toString(), payload);
-    try {
-      publisher.publish(event);
-    } catch (RuntimeException e) {
-      // Broadcasting must never fail a restore that already persisted.
-      log.warn("VERSION_RESTORED publish failed for scene={} (restore kept): {}", scene.getId(), e.getMessage());
-    }
   }
 
   // ---- scene lifecycle (Day 1 semantics preserved) ----
@@ -212,7 +117,6 @@ public class SceneDomainService {
   @Transactional
   public Scene saveFullDocument(UUID projectId, UUID sceneId, UUID ownerId, JsonNode doc) {
     Scene scene = get(projectId, sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     List<String> errors = validator.validate(doc);
     if (!errors.isEmpty()) throw badRequest("Scene validation failed: " + String.join("; ", errors));
     if (!doc.path("sceneId").asText("").equals(scene.getId().toString()))
@@ -230,7 +134,6 @@ public class SceneDomainService {
   @Transactional
   public ObjectResult addObject(UUID sceneId, UUID ownerId, int expectedRevision, JsonNode object) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     if (object == null || !object.isObject()) throw badRequest("object must be a JSON object");
@@ -256,7 +159,6 @@ public class SceneDomainService {
   @Transactional
   public Scene updateObject(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId, JsonNode patch) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     ObjectNode obj = findObject(doc, objectId);
@@ -282,7 +184,6 @@ public class SceneDomainService {
   @Transactional
   public Scene removeObject(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     ArrayNode objects = (ArrayNode) doc.path("objects");
@@ -303,7 +204,6 @@ public class SceneDomainService {
   @Transactional
   public Scene updateMaterial(UUID sceneId, UUID ownerId, int expectedRevision, UUID objectId, JsonNode material) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     ObjectNode obj = findObject(doc, objectId);
@@ -321,7 +221,6 @@ public class SceneDomainService {
   @Transactional
   public Scene updateLighting(UUID sceneId, UUID ownerId, int expectedRevision, JsonNode lighting) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     ObjectNode doc = parseState(scene);
     if (lighting == null || !lighting.isObject()) throw badRequest("lighting must be a JSON object");
@@ -354,7 +253,6 @@ public class SceneDomainService {
                                 double width, double depth, double height, double wallThickness,
                                 JsonNode floorMaterial, JsonNode wallMaterial, boolean ceiling) {
     Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
     checkRevision(scene, expectedRevision);
     if (!Double.isFinite(width) || !Double.isFinite(depth) || !Double.isFinite(height) || !Double.isFinite(wallThickness))
       throw badRequest("room width, depth, height and wallThickness must be finite numbers");
@@ -467,11 +365,7 @@ public class SceneDomainService {
   }
 
   private ObjectNode parseState(Scene scene) {
-    return parseState(scene.getState());
-  }
-
-  private ObjectNode parseState(String state) {
-    JsonNode node = validator.parse(state);
+    JsonNode node = validator.parse(scene.getState());
     if (!node.isObject()) throw new IllegalStateException("Stored scene state is not an object");
     return (ObjectNode) node;
   }

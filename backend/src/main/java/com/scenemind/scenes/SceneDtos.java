@@ -12,6 +12,4 @@ public class SceneDtos {
   public record RoomDims(double width, double depth, double height, double wallThickness, boolean ceiling) {}
   public record RoomResponse(java.util.List<UUID> objectIds, java.util.List<String> names,
                              RoomDims room, UUID sceneId, int revision) {}
-  /** One checkpoint (scene version) as listed by GET .../versions: metadata only, never the full state. */
-  public record VersionResponse(UUID id, UUID sceneId, int revision, int objectCount, Instant createdAt) {}
 }

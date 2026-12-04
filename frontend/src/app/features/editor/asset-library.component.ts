@@ -11,6 +11,7 @@ import {
 import { ApiService } from '../../core/services/api.service';
 import { SceneStateService } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 import { ThumbnailService } from '../../core/services/thumbnail.service';
 
 /**
@@ -58,7 +59,7 @@ export function isRealThumbnailUrl(value: string | null | undefined): value is s
       <div class="asset-grid">
         @for (asset of filteredAssets(); track asset.id) {
           <button type="button" class="asset-card" (click)="add(asset)"
-            [disabled]="addingId() === asset.id || !state.scene()"
+            [disabled]="addingId() === asset.id || !state.scene() || locked()"
             [attr.aria-label]="'Add ' + asset.name + ' to the scene'">
             @if (thumbnailFor(asset); as thumb) {
               <img class="thumb" [src]="thumb" [alt]="asset.name + ' preview'" />
@@ -78,7 +79,9 @@ export function isRealThumbnailUrl(value: string | null | undefined): value is s
           }
         }
       </div>
-      <p class="hint">{{ filteredAssets().length }} of {{ assets().length }} assets · click to add to the scene</p>
+      <p class="hint">{{ filteredAssets().length }} of {{ assets().length }} assets · click to add to the scene
+        @if (locked()) { — paused while an agent run is active }
+      </p>
     </div>
   `,
   styles: [`
@@ -108,6 +111,7 @@ export function isRealThumbnailUrl(value: string | null | undefined): value is s
 export class AssetLibraryComponent implements OnInit {
   private readonly api = inject(ApiService);
   private readonly sync = inject(SceneSyncService);
+  private readonly realtime = inject(RealtimeService);
   private readonly thumbnails = inject(ThumbnailService);
   readonly state = inject(SceneStateService);
 
@@ -165,6 +169,11 @@ export class AssetLibraryComponent implements OnInit {
     return formatDimensions(asset);
   }
 
+  /** True while an agent run is active — adding assets is disabled. */
+  locked(): boolean {
+    return this.realtime.agentRunActive();
+  }
+
   /** Locally rendered thumbnail first; the server value only when it is a real URL. */
   thumbnailFor(asset: AssetDefinition): string | null {
     const local = this.thumbUrls()[asset.id];
@@ -174,7 +183,7 @@ export class AssetLibraryComponent implements OnInit {
   }
 
   async add(asset: AssetDefinition): Promise<void> {
-    if (this.addingId() || !this.state.scene()) return;
+    if (this.addingId() || !this.state.scene() || this.locked()) return;
     this.addingId.set(asset.id);
     try {
       await this.sync.addAsset(asset);

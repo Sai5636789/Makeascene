@@ -4,6 +4,7 @@ import { HttpErrorResponse } from '@angular/common/http';
 import { ApiService } from '../../core/services/api.service';
 import { SceneStateService, TransformMode } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { RealtimeService } from '../../core/services/realtime.service';
 import { Scene } from '../../core/models/scene';
 import { ViewportComponent } from './viewport.component';
 import { HierarchyComponent } from './hierarchy.component';
@@ -45,7 +46,7 @@ type RightTab = 'agent' | 'properties' | 'validation';
           @for (mode of modes; track mode.value) {
             <button type="button" class="tool-btn" [class.active]="state.transformMode() === mode.value"
               [attr.aria-pressed]="state.transformMode() === mode.value"
-              (click)="state.setTransformMode(mode.value)" [title]="mode.title">{{ mode.label }}</button>
+              (click)="state.setTransformMode(mode.value)" [disabled]="realtime.agentRunActive()" [title]="mode.title">{{ mode.label }}</button>
           }
         </div>
         <button type="button" class="tool-btn" disabled title="Export is not available yet — arrives in a later milestone" aria-disabled="true">Export</button>
@@ -64,6 +65,11 @@ type RightTab = 'agent' | 'properties' | 'validation';
         <div class="load-error" role="alert">
           {{ state.saveError() }}
           <button type="button" (click)="reload()">Reload scene from server</button>
+        </div>
+      }
+      @if (realtime.agentRunActive()) {
+        <div class="lock-notice" role="status">
+          Agent run in progress — manual editing is paused until it finishes. Camera controls still work.
         </div>
       }
       @if (sync.toast(); as toast) {
@@ -109,6 +115,10 @@ type RightTab = 'agent' | 'properties' | 'validation';
           <span class="status-dot" [class.ok]="api.backendStatus() === 'connected'" [class.bad]="api.backendStatus() === 'unreachable'"></span>
           Backend: {{ api.backendStatus() }}
         </span>
+        <span class="status-item">
+          <span class="status-dot" [class.ok]="realtime.isConnected()" [class.bad]="realtime.connectionState() === 'offline'"></span>
+          Live: {{ realtime.connectionState() }}
+        </span>
         <span class="status-item">Revision: {{ state.revision() }}</span>
         <span class="status-item">Objects: {{ state.objectCount() }}</span>
         <span class="status-item">Rendering: {{ viewport?.webglOk() === false ? 'WebGL unavailable' : 'renderer OK' }}</span>
@@ -142,6 +152,7 @@ type RightTab = 'agent' | 'properties' | 'validation';
     .toast { display: flex; align-items: center; gap: 12px; background: rgba(74, 144, 217, 0.12); border-bottom: 1px solid rgba(74, 144, 217, 0.4); color: #bcd8f5; padding: 8px 12px; font-size: 12px; }
     .toast.error { background: rgba(217, 106, 95, 0.12); border-bottom-color: rgba(217, 106, 95, 0.4); color: #f0a49c; }
     .toast button { margin-left: auto; padding: 2px 8px; background: none; border: none; color: inherit; cursor: pointer; font-size: 12px; }
+    .lock-notice { display: flex; align-items: center; gap: 12px; background: rgba(217, 164, 65, 0.12); border-bottom: 1px solid rgba(217, 164, 65, 0.4); color: #e8c87a; padding: 8px 12px; font-size: 12px; }
     .editor-body { display: flex; flex: 1; min-height: 0; }
     .left-panel { width: 248px; min-width: 180px; max-width: 420px; background: var(--sm-surface); border-right: 1px solid var(--sm-border); overflow-y: auto; display: flex; flex-direction: column; flex-shrink: 0; }
     .right-panel { width: 300px; min-width: 220px; max-width: 480px; background: var(--sm-surface); border-left: 1px solid var(--sm-border); display: flex; flex-direction: column; flex-shrink: 0; }
@@ -168,6 +179,7 @@ export class EditorComponent implements OnInit, OnDestroy {
   readonly api = inject(ApiService);
   readonly state = inject(SceneStateService);
   readonly sync = inject(SceneSyncService);
+  readonly realtime = inject(RealtimeService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
 
@@ -221,6 +233,7 @@ export class EditorComponent implements OnInit, OnDestroy {
     this.projectId = this.route.snapshot.paramMap.get('projectId') ?? '';
     this.sceneId = this.route.snapshot.paramMap.get('sceneId') ?? '';
     this.sync.setContext(this.projectId, this.sceneId);
+    this.realtime.connect(this.projectId, this.sceneId);
     this.api.checkBackend().subscribe();
     this.api.listProjects().subscribe({
       next: (projects) => {
@@ -233,6 +246,7 @@ export class EditorComponent implements OnInit, OnDestroy {
 
   ngOnDestroy(): void {
     window.removeEventListener('keydown', this.onKeyDown);
+    this.realtime.disconnect();
     this.state.clear();
   }
 
@@ -248,6 +262,9 @@ export class EditorComponent implements OnInit, OnDestroy {
         this.state.loadScene(scene);
         this.prevObjectIds = new Set(scene.objects.map((o) => o.id));
         this.viewport?.syncScene(scene);
+        // Live events that arrived before the scene loaded are reconciled
+        // here (a newer revision triggers one authoritative reload).
+        this.realtime.afterSceneLoaded();
       },
       error: (err: HttpErrorResponse) => {
         this.loadError.set(
@@ -266,29 +283,39 @@ export class EditorComponent implements OnInit, OnDestroy {
     if (!scene || this.state.saving()) return;
     this.state.setSaving(true);
     this.state.setSaveError(null);
-    this.api.saveScene(this.projectId, scene).subscribe({
-      next: (saved) => {
+    // Through the sync queue so the PUT cannot race an in-flight
+    // incremental mutation (see SceneSyncService).
+    this.sync.saveScene().then(
+      (saved) => {
         this.state.setSaving(false);
         this.state.markSaved(saved);
       },
-      error: (err: HttpErrorResponse) => {
+      (err: unknown) => {
         this.state.setSaving(false);
-        if (err.status === 409) {
+        if (err instanceof HttpErrorResponse && err.status === 409) {
           this.state.setSaveError(
             'Save conflict (409): the scene changed on the server since you loaded it (stale revision). Reloading the latest version — your unsaved edits will be lost.',
           );
           this.loadScene();
-        } else if (err.status === 0) {
+        } else if (err instanceof HttpErrorResponse && err.status === 0) {
           this.state.setSaveError('Save failed — cannot reach the backend at localhost:8080.');
         } else {
           this.state.setSaveError('Save failed — the server returned an error.');
         }
       },
-    });
+    );
   }
 
   deleteSelected(): void {
-    this.state.deleteSelected();
+    const id = this.state.selectedId();
+    if (!id) return;
+    if (this.realtime.agentRunActive()) {
+      this.sync.showToast('Agent run in progress — editing is paused until it finishes.', 'error');
+      return;
+    }
+    // Server delete (DELETE .../objects with expectedRevision), not a
+    // local-only removal — the object must disappear for everyone.
+    void this.sync.deleteObject(id);
   }
 
   startResize(event: PointerEvent, side: 'left' | 'right'): void {
