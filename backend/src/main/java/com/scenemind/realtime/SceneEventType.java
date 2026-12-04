@@ -1,13 +1,35 @@
 package com.scenemind.realtime;
 
 /**
- * COORDINATION STUB — DO NOT TREAT AS THE REAL IMPLEMENTATION.
- *
- * <p>Owned by the parallel realtime worker (Worker A); at merge, replace
- * this file with Worker A's real {@code SceneEventType} enum, which
- * defines the full set of event types. This stub carries only the one
- * value this branch publishes, {@link #VERSION_RESTORED}.
+ * The complete set of real-time event types. Exactly these 14 types exist;
+ * no simulated progress or heartbeat types are emitted. Agent and tool
+ * events go to the agent topic, {@link #VALIDATION_COMPLETED} to the
+ * validation topic, everything else to the scene topic (see
+ * {@link SceneEvent#topicFor(SceneEventType, java.util.UUID)}).
  */
 public enum SceneEventType {
-  VERSION_RESTORED
+  AGENT_STARTED,
+  AGENT_COMPLETED,
+  AGENT_FAILED,
+  AGENT_CANCELLED,
+  TOOL_STARTED,
+  TOOL_COMPLETED,
+  TOOL_FAILED,
+  OBJECT_ADDED,
+  OBJECT_UPDATED,
+  OBJECT_REMOVED,
+  SCENE_UPDATED,
+  VALIDATION_COMPLETED,
+  SCENE_SAVED,
+  VERSION_RESTORED;
+
+  /** True for the agent-lifecycle types (AGENT_*). */
+  public boolean isAgentEvent() {
+    return name().startsWith("AGENT_");
+  }
+
+  /** True for the per-tool-call types (TOOL_*). */
+  public boolean isToolEvent() {
+    return name().startsWith("TOOL_");
+  }
 }

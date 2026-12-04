@@ -39,7 +39,10 @@ class SceneDomainServiceTest {
 
   private record Ctx(UUID ownerId, UUID sceneId) {}
   private Ctx setup() throws Exception {
-    String token = TestAuthHelper.registerAndLogin(mvc, "domain@test.local");
+    // Unique email per test: one test in this class commits its fixture
+    // (the concurrency test ends the test transaction so worker threads
+    // can see the scene), so a fixed email would collide on re-runs.
+    String token = TestAuthHelper.registerAndLogin(mvc, "domain-" + UUID.randomUUID() + "@test.local");
     String projectId = TestAuthHelper.createProject(mvc, token, "Studio");
     MvcResult r = mvc.perform(post("/api/v1/projects/" + projectId + "/scenes")
         .header("Authorization", "Bearer " + token).contentType("application/json")
@@ -211,5 +214,51 @@ class SceneDomainServiceTest {
     JsonNode light = state(c.sceneId(), c.ownerId()).path("lighting");
     assertEquals(0.9, light.path("ambient").path("intensity").asDouble(), 1e-9);
     assertEquals(1.2, light.path("directional").path("intensity").asDouble(), 1e-9); // untouched part preserved
+  }
+
+  @Test
+  void concurrentMutationsWithSameRevisionLoseWith409Not500() throws Exception {
+    Ctx c = setup();
+    // The fixture was created inside the test's transaction (MockMvc joins
+    // it); worker threads run on other connections, so commit it first or
+    // they cannot see the scene at all.
+    org.springframework.test.context.transaction.TestTransaction.flagForCommit();
+    org.springframework.test.context.transaction.TestTransaction.end();
+    // Two threads race the same expectedRevision (0): both pass the stale
+    // check, exactly one may persist revision 1. The loser must get a
+    // StaleRevisionException (rendered as a structured 409), never a 500
+    // duplicate-key violation on scene_versions(scene_id, revision).
+    var pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+    var start = new java.util.concurrent.CountDownLatch(1);
+    var done = new java.util.concurrent.CountDownLatch(2);
+    var outcomes = new java.util.concurrent.ConcurrentLinkedQueue<String>();
+    for (int i = 0; i < 2; i++) {
+      final int n = i;
+      pool.submit(() -> {
+        try {
+          start.await();
+          domain.addObject(c.sceneId(), c.ownerId(), 0, box("Box" + n, n, 0.375, 0, 1, 0.75, 1));
+          outcomes.add("OK");
+        } catch (StaleRevisionException e) {
+          outcomes.add("STALE:" + e.getCurrentRevision());
+        } catch (Exception e) {
+          outcomes.add("OTHER:" + e.getClass().getSimpleName());
+        } finally {
+          done.countDown();
+        }
+      });
+    }
+    start.countDown();
+    assertTrue(done.await(30, java.util.concurrent.TimeUnit.SECONDS));
+    pool.shutdown();
+    assertEquals(2, outcomes.size());
+    assertTrue(outcomes.contains("OK"), "one mutation must succeed, got " + outcomes);
+    assertTrue(outcomes.stream().anyMatch(o -> o.startsWith("STALE:")),
+        "the loser must get a stale-revision 409, got " + outcomes);
+    // No persistence context is active in this thread anymore (the test
+    // transaction was ended above), so count straight from JDBC.
+    int rows = jdbc.queryForObject("SELECT COUNT(*) FROM scene_versions WHERE scene_id = ?::uuid",
+        Integer.class, c.sceneId().toString());
+    assertEquals(2, rows, "create row + exactly one mutation row");
   }
 }
