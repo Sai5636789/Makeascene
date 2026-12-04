@@ -2,7 +2,7 @@
 
 Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
 pushes happen on Sai's approval, same gate as SyncSpace).
-Main: `c391085` (Day 3 complete + verified, 2026-11-30).
+Main: `b9b8377` (Day 4 complete + verified, 2026-11-30).
 GitHub main was last verified at `5b934409` (Day 1 pushed 2026-11-30
 ~02:12 EST, issues #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2
 and Day 3 have NOT been pushed yet (no push was made in this session;
@@ -350,6 +350,243 @@ the budget by trimming six cosmetic declarations: `line-height` and
 passes with **no budget warnings**; frontend tests still 95/95 (see
 Tests table).
 
+## Day 4 — Real-time WebSockets, security, scene editing (verified 2026-11-30)
+
+Merged main `b9b8377` (merges `51257e3` realtime events + Redis,
+`54acc5f` checkpoints/guard/auth/Compose, `08abb49` realtime frontend,
+plus merge-resolution commit `b9b8377`). Local only — nothing pushed
+to GitHub. Backend **86/86 tests**, frontend **133/133 tests** (14
+files), both re-run on merged main (see Tests table).
+
+### Real-time events over STOMP (no simulated progress)
+
+- **Envelope** (`realtime/SceneEvent`, `SceneEventType`): `{eventId,
+  eventType, projectId, sceneId, runId, objectId, revision, timestamp
+  ISO-8601, payload}`; exactly the 14 types: AGENT_STARTED,
+  AGENT_COMPLETED, AGENT_FAILED, AGENT_CANCELLED, TOOL_STARTED,
+  TOOL_COMPLETED, TOOL_FAILED, OBJECT_ADDED, OBJECT_UPDATED,
+  OBJECT_REMOVED, SCENE_UPDATED, VALIDATION_COMPLETED, SCENE_SAVED,
+  VERSION_RESTORED. Topics: `/topic/projects/{id}/scene-events`,
+  `/agent-events`, `/validation-events`, plus `/user/queue/errors`.
+  Full contract: `docs/websocket-events.md`.
+- **Emission points:** `SceneDomainService` publishes OBJECT_* on
+  object add/patch/delete, SCENE_UPDATED on full save/lighting/room,
+  SCENE_SAVED on save/checkpoint, VERSION_RESTORED on restore;
+  `SceneObjectController` publishes VALIDATION_COMPLETED on REST
+  validate; `AgentRunService` publishes AGENT_STARTED, terminal
+  AGENT_COMPLETED/FAILED/CANCELLED, and TOOL_STARTED/COMPLETED/FAILED
+  around every persisted tool-call attempt (unknown tool, invalid
+  args, repeated call, real outcome, STALE_REVISION re-read,
+  validate_layout rounds). PARTIALLY_COMPLETED maps to
+  AGENT_COMPLETED with the true status in the payload (no 15th type).
+  Tool events bracket real persisted `agent_tool_calls` rows; agent
+  events follow real run-row transitions.
+- **After-commit guarantee:** `SceneEventPublisher` defers via
+  `TransactionSynchronizationManager.afterCommit` inside a
+  transaction, delivers immediately outside one (async agent thread).
+  A rolled-back mutation (409/400) never emits — proven by test.
+- **Redis Pub/Sub (committed events only):** delivery is Redis-only —
+  publisher → `scenemind:events:{projectId}` → listener → STOMP, so
+  the round-trip is real, not bypassed. Dedup is **per instance**
+  (`scenemind:events:seen:{instanceId}:{eventId}`, SET NX, 10-min
+  TTL): the first version used a global seen-set and the full suite
+  caught the flaw — stale Spring test contexts' listeners claimed
+  eventIds and starved the live context. A global set would likewise
+  break multi-instance fan-out, so each instance forwards once to its
+  own clients. A Redis outage is logged, never fails an
+  already-committed mutation. PostgreSQL stays the source of truth.
+  **Multi-instance fan-out is unverified** (Compose can't run here);
+  the channel + per-instance dedup design supports it, but no
+  two-instance run has happened.
+- **Subscription authorization:** SUBSCRIBE to
+  `/topic/projects/{id}/…` is allowed only if the authenticated user
+  owns the project (`ProjectService.getOwned`). Rejected subscriptions
+  are dropped (never registered) and a
+  `{"code":"FORBIDDEN","message":…,"destination":…}` error is sent to
+  `/user/queue/errors`. Non-project `/topic/…` destinations are
+  rejected the same way. Unauthenticated CONNECT stays rejected.
+
+### Angular STOMP client + incremental viewport
+
+- **RealtimeService** (`@stomp/stompjs` 7.5.0): JWT in the CONNECT
+  header (refreshed on reconnect), library exponential-backoff
+  reconnect (1 s initial, doubling, capped 30 s), 10 s heartbeats,
+  per-project subscribe/unsubscribe, cleanup on destroy. Dedupe by
+  `eventId` (last 1000). Revision discipline: missing/stale/out-of-order
+  revision or VERSION_RESTORED → full `reloadScene()`; revision ==
+  local+1 → incremental apply only (`OBJECT_ADDED/UPDATED` →
+  `applyRemoteObject()` + revision, `OBJECT_REMOVED` →
+  `removeRemoteObject()`), never a whole-scene rebuild per event;
+  `SCENE_SAVED/SCENE_UPDATED` adopt the revision. Pre-load events
+  reconcile in `afterSceneLoaded()`.
+- **Viewport:** `syncScene()` keeps a per-object JSON-signature map
+  and only calls `RenderingService.updateObject()` for objects whose
+  document actually changed.
+- **Agent panel live + polling fallback:** subscribes to
+  `agentEvents$`. The ~2 s REST poll tick is skipped while the socket
+  is connected AND has delivered an event for this run within the last
+  10 s; otherwise it polls. A terminal WS event is confirmed with one
+  REST `forkJoin(getRun + getRunTools)` before `onTerminal()`. Panel
+  shows "live updates" vs "polling for updates" and a "Running:
+  \<tool\>" line. Lock state is fed by WS events and panel REST notes.
+- **Toast fix (Day 3 nit, fixed):** "Scene updated by the agent."
+  now toasts ONLY for COMPLETED / PARTIALLY_COMPLETED; FAILED/CANCELLED
+  reload silently (verified live — no toast on the FAILED run).
+
+### Manual editing completeness
+
+- All gaps were frontend-only — **no missing backend endpoints**.
+  Property edits (rename/visibility/color/numeric transforms/
+  dimensions/material sliders) persist immediately via PATCH
+  (color/sliders preview locally on `input`, persist on `change`);
+  Delete does a server DELETE; duplication added (`duplicateObject()`:
+  new UUID, "\<name\> copy", +0.5 m X). Camera focus, Save, selection
+  sync already existed.
+- **Mutation serialization (race bug found by the render check,
+  fixed):** a numeric position edit followed by Duplicate produced
+  "Could not save the move. The server returned an error (500)" with
+  `duplicate key value violates unique constraint
+  "scene_versions_scene_id_revision_key"`. Root cause: the properties
+  panel's `(change)` fires once from the edit and again natively on
+  blur, and the blur-change PATCH raced the Duplicate POST — both
+  carried the same `expectedRevision`. Fix, frontend-only:
+  `SceneSyncService` runs all mutations through a **serial promise
+  queue** (each reads the current revision only when it starts; the
+  editor's full-document Save goes through the same queue), and the
+  properties panel **skips a persist when the value is unchanged**.
+- **Backend atomicity gap (found at merge, fixed):** the same race
+  could still 500 from two tabs, or agent + user concurrently — the
+  stale check and the version-row insert were not atomic. `persist()`
+  now flushes the version row inside the transaction and translates a
+  duplicate-key collision into a clean 409 `STALE_REVISION` (the
+  winning transaction already holds the next revision, so that is the
+  current revision). Regression test
+  `concurrentMutationsWithSameRevisionLoseWith409Not500`: two threads
+  racing the same expectedRevision get exactly one success and one
+  stale-revision 409.
+- **Active-run lock (UI side):** while a run is QUEUED/RUNNING/
+  VALIDATING the editor shows an amber banner, disables
+  transform-mode buttons, detaches the gizmo, disables hierarchy
+  hide/delete, asset cards, room create/replace, validation "Move to
+  suggested position", and properties inputs. Camera focus/orbit and
+  Save stay enabled. Non-stale 409s surface the server's message
+  without reloading (stale 409s still reload + toast).
+
+### Checkpoints, active-run guard, auth hardening
+
+- **Checkpoints:** manual save verified to write a `scene_versions`
+  row (create → 1 row, PUT save → 2 rows). `AgentRunService` writes a
+  **pre-run checkpoint** before the model is consulted (fails the run
+  before any tool call if the checkpoint fails) and a **post-run
+  checkpoint on COMPLETED only** (best-effort — a failure is logged,
+  never overturns COMPLETED). No post-run checkpoint on
+  FAILED/CANCELLED/PARTIALLY_COMPLETED. Note: a pre-run checkpoint
+  bumps the revision even for runs that fail immediately (fresh scene
+  0→1 on an Ollama-down run — visible live in the status bar).
+- **Restore:** `GET /api/v1/scenes/{id}/versions` (newest first,
+  metadata only) and `POST
+  /api/v1/scenes/{id}/versions/{versionId}/restore` (requires current
+  `expectedRevision` in body or query — stale → 409
+  `STALE_REVISION`; restores as a **new revision**, history
+  append-only; unknown/cross-scene version → 404; cross-owner → 404;
+  broadcasts VERSION_RESTORED). No Flyway migration was needed (no
+  schema change). Full contract: `docs/api-contracts.md`.
+- **Undo/redo decision: YES, feasible and small — no new backend work
+  needed.** Undo = restore the previous version; redo = restore the
+  undone-from version (frontend tracks the version id in a client-side
+  stack). Caveats: undo creates a new revision (address versions by
+  id, never revision number); blocked during active runs (409) and
+  requires current `expectedRevision`. **UI work is not wired yet —
+  Undo/Redo stays visibly DISABLED** (frontend follow-up, not done
+  in Day 4).
+- **Active-run guard (backend, both directions proven):** human
+  mutations (object add/patch/delete, room, material, lighting,
+  full-document PUT, checkpoint, restore) are rejected with 409
+  `{"code":"ACTIVE_AGENT_RUN","runId","sceneId",…}` while a run is
+  QUEUED/RUNNING/VALIDATING. Reads (GET scene/versions, validate) are
+  not blocked. Agent-vs-human distinction: a **thread-local execution
+  context** (`common/AgentExecutionContext`), set in exactly two
+  funnels — `SceneMcpTools.guard()` (every MCP tool call) and the
+  orchestrator's pre/post-run checkpoints — cleared in `finally`.
+  Chosen over threading a boolean through all 10 domain methods to
+  avoid churning every call site and a forgotten flag; the flag is set
+  and read on the same tool-execution thread, and failure mode is
+  fail-closed (agent call gets 409, never silently races). The guard
+  query goes through a `scenes.ActiveAgentRunChecker` interface
+  implemented by `agent.AgentRunActiveChecker`, so the scenes package
+  never imports the agent package.
+- **Auth audit:** register/login/BCrypt/JWT still hold; every
+  protected route needs JWT (only auth/health/actuator/`/ws`
+  handshake + OPTIONS are permit-all); ownership enforced in services
+  with cross-owner → 404 everywhere; MCP tools take no `userId`
+  (asserted against the live tool registry — none of the 9 schemas
+  contains `userId`); STOMP CONNECT still requires a valid JWT. Gaps
+  closed with new tests: project-scoped asset list/create cross-owner
+  (404) and versions list/restore cross-owner (404).
+- **Compose:** Postgres `127.0.0.1:5432:5432` and Redis
+  `127.0.0.1:6379:6379` (host-reachable, never LAN-exposed; only
+  backend :8080 and frontend :4200 published beyond host). Added
+  `AGENT_MCP_BASE_URL=http://backend:8080` to the backend service
+  (service-name resolution inside Compose); the `[::1]:8080` default
+  still applies for local dev. Validated by YAML parsing only
+  (Docker blocked in this VM). Behavior documented in
+  `docs/agent-runs.md` ("Which mcp-base-url applies where").
+
+### Live verification on merged main (2026-11-30)
+
+Real browser (Playwright Chromium, demo login, throwaway projects —
+deleted afterwards, HTTP 204/404 confirmed) + raw STOMP probe over
+Node's WebSocket against the merged backend (:8080) and frontend dev
+server (:4200). **Console errors: 0. Page errors: 0. Failed requests:
+0** (both runs).
+
+- **Two tabs, same user:** tab A added a Door from the asset library;
+  tab B showed it with **no refresh** — hierarchy "Door", viewport
+  renders the door, status bar `Backend: connected · Live: connected ·
+  Revision: 1 · Objects: 1`. Screenshot `33-two-tab-live.png`.
+- **Agent run live over the socket (Ollama down):** raw STOMP probe
+  observed `AGENT_STARTED` then `AGENT_FAILED` in order (0 tool
+  calls, `durationMs` 1994, verbatim "Ollama is unavailable" error),
+  plus the pre-run checkpoint `SCENE_SAVED` (rev 2) between them. The
+  panel showed the FAILED badge + verbatim error, no success toast.
+  Screenshot `34-agent-panel-live.png`. The panel's "live updates"
+  indicator was sampled while a run was active in a focused follow-up
+  probe and shown ("live"); reading it after terminal shows neither
+  indicator (sampling artifact, not a bug).
+- **Unauthorized user:** with `/user/queue/errors` subscribed first,
+  SUBSCRIBE to another user's project topics returned two `FORBIDDEN`
+  messages (`"Project not found or not owned by the authenticated
+  user: …"`), one per topic. A subsequent real mutation produced no
+  leaked event for that user. REST GET as the other user → 404.
+  (First probe read `false` only because it subscribed to the error
+  queue after the rejected topics — the rejection had already been
+  sent; re-probed with the correct ordering.)
+- **Disconnect + reconnect:** tab B reloaded after the run and the
+  second add — status bar `Revision: 3 · Objects: 2`, state recovered
+  from REST. (The merge script's first check expected Revision: 2;
+  the correct value is 3 — the pre-run checkpoint took rev 2, the
+  Window add took rev 3.)
+- **Multi-browser sync (Task 7):** verified as the two-tab test
+  above — an edit in one tab appears live in the other (same user,
+  no CRDT).
+
+### Merge notes (coordinator)
+
+- Worker C's branch carried stub realtime classes (interface
+  publisher, String timestamp); the merge kept Worker A's real classes
+  and rewrote the single `VERSION_RESTORED` call site to the shared
+  `publish()` helper. Two test adaptations were needed: the recording
+  publisher became a `@Primary` subclass override of the real class,
+  and the guard tests filter `VERSION_RESTORED` out of the now
+  multi-type published-event list.
+- The race test's `TestTransaction.end()` commits its fixture, which
+  poisoned the class's fixed-email setup (`domain@test.local` →
+  duplicate-register 409 on re-runs); setup now uses a unique email
+  per test.
+- `pkill -f "spring-boot:run"` matches the invoking shell's own
+  command line and kills it — use a self-excluding pattern
+  (`spring-boot:ru[n]`) or kill by PID.
+
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
 - **Backend boots and serves** (port 8080): `GET /api/v1/health` →
@@ -546,18 +783,23 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 69, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.** (58 at Day 2 + 10 agent + 1
-collision-correction regression test, full suite re-run 2026-11-30.)
+Backend `cd backend && ./mvnw test` — **Tests run: 86, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (69 at Day 3 + 5 realtime
+events + 11 checkpoints/guard/auth + 1 concurrent-revision
+regression test, full suite re-run on merged Day 4 main 2026-11-30.)
 
 | Test class | Tests | Covers |
 |---|---|---|
 | `FlywayMigrationTest` | 1 | All 7 tables exist, Flyway history, `scenes.state` is JSONB, V3 agent-run columns |
 | `AuthAndProjectTest` | 5 | Register/login, duplicate 409, unauth 403, wrong password 401, cross-owner 404 |
+| `AuthAuditTest` | 3 | Project-scoped asset list/create cross-owner 404, versions list/restore cross-owner 404 |
 | `SceneApiTest` | 5 | Create/get/save rev 0→1 + version rows, stale 409, invalid 400, sceneId mismatch 400, asset create |
 | `HealthEndpointTest` | 2 | Health endpoint (postgres/redis UP, ollama DOWN), actuator health |
 | `OllamaFailSoftTest` | 1 | Chat → 503 while Ollama is unreachable |
-| `SceneDomainServiceTest` | 7 | add/update/remove object, stale 409 + currentRevision, invalid input 400s, room build + replace, material/lighting |
+| `SceneDomainServiceTest` | 8 | add/update/remove object, stale 409 + currentRevision, invalid input 400s, room build + replace, material/lighting, concurrent same-revision mutations → exactly one success + one stale 409 (never 500) |
+| `SceneEventTest` | 5 | Mutation → OBJECT_ADDED/UPDATED/REMOVED + SCENE_UPDATED/SCENE_SAVED on scene-events, validate → VALIDATION_COMPLETED on validation-events, agent run → AGENT_STARTED then AGENT_FAILED (Ollama down), Redis round-trip exactly-once on duplicate eventIds, non-owner SUBSCRIBE rejected FORBIDDEN + no leak, stale 409 / invalid 400 emit nothing |
+| `SceneVersionAndGuardTest` | 6 | Versions list newest-first, restore creates a new revision + VERSION_RESTORED published, restore stale 409 / unknown 404 / cross-scene 404, human mutation blocked 409 ACTIVE_AGENT_RUN during an active run, agent-context call allowed |
+| `AgentRunCheckpointTest` | 2 | Pre-run checkpoint before any tool call, post-run checkpoint on COMPLETED only |
 | `SpatialValidationServiceTest` | 14 | sofa–sofa collision, floor contact, lamp-on-table, out-of-bounds, wall hit, invalid scale, unknown asset, non-finite coords, floating, partial support, architectural exclusion, candidate free spot / null in full room / null without floor |
 | `SceneObjectApiTest` | 8 | full object lifecycle over HTTP, structured 409, invalid 400s, room + validate, collision over HTTP, project-scoped mirror, catalog (15 items, sofa dims, category filter), cross-owner 404 + Day 1 PUT compat |
 | `McpClientListsToolsTest` | 2 | Real MCP client lists exactly the 9 tools over Streamable HTTP; REST `/api/v1/mcp/tools` returns the same 9 from the live registry; unauthenticated MCP + REST access rejected |
@@ -568,13 +810,14 @@ collision-correction regression test, full suite re-run 2026-11-30.)
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 | `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
 
-Frontend `cd frontend && npm test -- --watch=false` — **Tests: 95
-passed, 0 failed (13 files).** Build passes (`npm run build`) with no
-budget warnings (the 103-byte panel-style overage was trimmed during
-Day 3 verification; the budget was not raised).
-New in Day 2: asset catalog (9), asset builders (8), scene-state
-room/revision (5), scene-sync 409/retry (5), verification-fix
-regressions (9), spawn-placement (12).
+Frontend `cd frontend && npm test -- --watch=false` — **Tests: 133
+passed, 0 failed (14 files).** Build passes (`npm run build`) with no
+budget warnings.
+New in Day 4: realtime service (STOMP connect/subscribe/dedup/
+revision-mismatch reload/incremental apply), scene-sync mutation
+serialization (concurrent transform+duplicate run sequentially,
+save waits behind a queued mutation), panel guard tests, property
+persistence guards.
 
 ## Bugs found and fixed during Day 2 verification
 
@@ -654,17 +897,53 @@ regressions (9), spawn-placement (12).
   "Day 3"). No live-model round-trip has run here yet — Ollama is
   still absent in this VM, so the model behavior is covered by
   stubbed-LLM tests only and all 5 verification prompts are
-  UNVERIFIED. Assets: no file upload yet. WebSocket: no business
-  events yet (Day 4).
-- **Minor (found in Day 3 browser verification, not fixed):** after
-  any run reaches a terminal state the panel toasts "Scene updated by
-  the agent." (`ai-agent-panel.component.ts:359`) even when the run
-  FAILED with 0 tool calls and nothing changed. The panel itself is
-  honest (FAILED badge + verbatim error); only the toast overstates.
-  Fix for later: toast that only for runs that actually changed the
-  scene (COMPLETED / PARTIALLY_COMPLETED).
+  UNVERIFIED. Assets: no file upload yet. WebSocket: business events
+  are live as of Day 4 (see "Day 4"); multi-instance Redis fan-out
+  is still unverified.
+- **Day 3 toast nit — FIXED in Day 4:** the panel now toasts "Scene
+  updated by the agent." only for COMPLETED / PARTIALLY_COMPLETED.
+- **Concurrent runs on one scene are not rejected (Day 4
+  follow-up):** a second run's tool calls bypass the active-run guard
+  (they're agent calls) and are serialized only by the revision guard.
+  Documented in `docs/agent-runs.md` — reject second-run creation
+  with 409.
+- **Scene delete during an active run is not guard-blocked:** the run
+  already aborts quietly via `RunGoneException`.
+- **Undo/Redo UI is not wired yet:** the backend restore endpoint
+  exists and undo/redo is feasible on it (see "Day 4"), but the
+  editor buttons stay visibly DISABLED until the frontend wires them.
+- **A gizmo drag ending after an agent run starts is left locally
+  unsaved (dirty)** rather than persisted — deliberate.
+- **`reloadScene()` on a 409/stale event clears selection and dirty
+  state** (established Day 2 pattern, accepted).
+- **Pre-run checkpoints bump the revision even when the run fails
+  immediately:** a fresh scene goes 0→1 on an Ollama-down run.
+  Honest, but worth knowing when reading revisions.
 
-## Commits (main `c391085`, from Day 1 main `63139fe`)
+## Commits (main `b9b8377`, from Day 1 main `63139fe`)
+
+Day 4 branches (all merged with merge commits, no fake history):
+
+- `feature/realtime-events` — `e4a43cc` realtime: event envelope,
+  publisher, subscription auth; `f7b9a25` realtime: scene + validation
+  + agent event wiring; `d7753f4` realtime: per-instance dedup fix;
+  `4f578c3` realtime: end-to-end STOMP event tests and event contract
+  docs.
+- `feature/checkpoints-guards` — checkpoints, active-run guard, auth
+  audit, Compose MCP wiring (4 commits; HEAD `1ca8924`); the branch's
+  stub realtime classes were replaced at merge by the real ones from
+  `feature/realtime-events`.
+- `feature/realtime-frontend` — `28d0aec` deps: add `@stomp/stompjs`
+  7.5.0; `be1359a` realtime: STOMP client with dedupe + revision-guarded
+  incremental updates; `e23c020` editor: live agent panel, persisted
+  property edits, duplicate, active-run lock; `fa3fe15` editor:
+  serialize scene mutations and skip no-op property persists.
+- Merge-resolution commit `b9b8377` — realtime: merge conflict
+  resolution, atomic revision guard, test adaptations (kept the real
+  publisher + guard together; `persist()` flushes the version row and
+  translates a duplicate-key collision into a clean 409; recording
+  publisher + guard-test adaptations; concurrent-revision regression
+  test).
 
 Day 2 branches (all merged with merge commits, no fake history):
 
