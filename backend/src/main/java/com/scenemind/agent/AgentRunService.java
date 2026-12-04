@@ -2,15 +2,11 @@ package com.scenemind.agent;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scenemind.agent.AgentLlmClient.Decision;
 import com.scenemind.agent.AgentLlmClient.Turn;
+import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.scenes.Scene;
 import com.scenemind.scenes.SceneDomainService;
-import com.scenemind.scenes.SceneRepository;
-import com.scenemind.realtime.SceneEvent;
-import com.scenemind.realtime.SceneEventPublisher;
-import com.scenemind.realtime.SceneEventType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
@@ -34,7 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The agent orchestrator: runs a user prompt against one scene asynchronously.
  *
- * <p>Flow per run: mark RUNNING → build a per-run genuine MCP client (the
+ * <p>Flow per run: write a pre-run checkpoint (so the pre-run state is
+ * always restorable) → mark RUNNING → build a per-run genuine MCP client (the
  * calling user's JWT as Bearer) → discover the live tools → loop: ask the
  * model for one structured decision, validate it against the <em>discovered</em>
  * schemas, execute it <em>only</em> through the MCP client, persist an
@@ -42,7 +39,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@code validate_layout} itself (status VALIDATING); VALID → COMPLETED,
  * issues → the model gets up to {@code max-validation-rounds} correction
  * rounds; issues remaining afterwards → PARTIALLY_COMPLETED with the issues
- * listed; tool failures → FAILED.
+ * listed; tool failures → FAILED. A COMPLETED run writes a post-run
+ * checkpoint, so the post-run state is itself a restore point. Checkpoints
+ * run as the agent (they bypass the active-run guard — the run itself is
+ * active while they execute); a failed pre-run checkpoint fails the run
+ * before the model is consulted, while a failed post-run checkpoint is
+ * logged and never overturns a COMPLETED run.
  *
  * <p>Hard rules, enforced here (not trusted to the model):
  * <ul>
@@ -92,10 +94,8 @@ public class AgentRunService {
   private final AgentRunRepository runs;
   private final AgentToolCallRepository toolCalls;
   private final SceneDomainService scenes;
-  private final SceneRepository sceneRepo;
   private final AgentLlmClient llm;
   private final AgentProperties props;
-  private final SceneEventPublisher events;
 
   /** Cancellation flags, one per run currently (or recently) executing. */
   private final ConcurrentHashMap<UUID, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
@@ -103,16 +103,12 @@ public class AgentRunService {
   private final ConcurrentHashMap<UUID, Object> runLocks = new ConcurrentHashMap<>();
 
   public AgentRunService(AgentRunRepository runs, AgentToolCallRepository toolCalls,
-                         SceneDomainService scenes, SceneRepository sceneRepo,
-                         AgentLlmClient llm, AgentProperties props,
-                         SceneEventPublisher events) {
+                         SceneDomainService scenes, AgentLlmClient llm, AgentProperties props) {
     this.runs = runs;
     this.toolCalls = toolCalls;
     this.scenes = scenes;
-    this.sceneRepo = sceneRepo;
     this.llm = llm;
     this.props = props;
-    this.events = events;
   }
 
   // ---- creation / reads (request thread) ----
@@ -172,8 +168,6 @@ public class AgentRunService {
       run.touch();
       AgentRun saved = runs.save(run);
       log.info("agent run={} cancelled by owner", runId);
-      publishAgentEvent(SceneEventType.AGENT_CANCELLED, saved,
-          terminalPayload(saved, null, null));
       return saved;
     }
   }
@@ -192,10 +186,6 @@ public class AgentRunService {
       run.touch();
       runs.save(run);
     }
-    ObjectNode startedPayload = SceneEvent.newPayload();
-    startedPayload.put("status", AgentRunStatus.RUNNING.name());
-    startedPayload.put("prompt", run.getPrompt());
-    publishAgentEvent(SceneEventType.AGENT_STARTED, run, startedPayload);
     String prompt = run.getPrompt();
     log.info("agent run={} scene={} started", runId, sceneId);
 
@@ -212,6 +202,18 @@ public class AgentRunService {
     String error = null;
 
     try (McpAgentClient mcp = McpAgentClient.connect(props.getMcpBaseUrl(), jwt)) {
+      // Checkpoint BEFORE the run starts, so the pre-run state is always
+      // recoverable (restore endpoint) even if the run fails, is cancelled
+      // or times out. Runs as the agent: this run is already RUNNING, so an
+      // unmarked checkpoint would trip the active-run guard on itself. A
+      // failure here aborts the run before the model is consulted.
+      Scene current = scenes.get(sceneId, ownerId);
+      try {
+        AgentExecutionContext.runAsAgent(() ->
+            scenes.checkpoint(sceneId, ownerId, current.getRevision(), "Checkpoint before agent run " + runId));
+      } catch (Exception e) {
+        throw new IllegalStateException("Pre-run checkpoint failed: " + rootMessage(e), e);
+      }
       List<McpAgentClient.DiscoveredTool> tools = mcp.listTools();
       Map<String, McpAgentClient.DiscoveredTool> byName = new HashMap<>();
       for (McpAgentClient.DiscoveredTool t : tools) byName.put(t.name(), t);
@@ -311,9 +313,24 @@ public class AgentRunService {
     if (!warnings.isEmpty() && summary != null) {
       summary += " Warnings: " + String.join(" ", warnings);
     }
+    if (outcome == AgentRunStatus.COMPLETED) {
+      // Checkpoint AFTER a successful run, so the post-run state is itself
+      // a restore point. Best-effort: the run already succeeded, so a
+      // checkpoint failure is logged, never reported as a run failure.
+      try {
+        Scene current = scenes.get(sceneId, ownerId);
+        AgentExecutionContext.runAsAgent(() ->
+            scenes.checkpoint(sceneId, ownerId, current.getRevision(),
+                "Checkpoint after agent run " + runId + " (COMPLETED)"));
+      } catch (Exception e) {
+        log.warn("agent run={} post-run checkpoint failed (run stays COMPLETED): {}", runId, rootMessage(e));
+      }
+    }
     finishRun(runId, outcome, summary, error, toolCallCount);
     log.info("agent run={} finished status={} toolCalls={}", runId, outcome, toolCallCount);
   }
+
+  // ---- one model-driven tool call ----
 
   /**
    * Validates and (if valid) executes one model-proposed call, persisting
@@ -331,12 +348,10 @@ public class AgentRunService {
     JsonNode args = call.arguments() == null ? MAPPER.createObjectNode() : call.arguments();
     McpAgentClient.DiscoveredTool tool = byName.get(toolName);
     history.add(new Turn("assistant", "CALL_TOOL " + toolName + " " + truncate(args.toString(), 1000)));
-    publishToolEvent(runId, SceneEventType.TOOL_STARTED, toolName, args, null, 0L, null);
 
     if (tool == null) {
       String err = "Unknown tool '" + toolName + "': not among the tools discovered from the MCP server; call not executed.";
       persistToolCall(runId, toolName, args, null, "ERROR", 0L, err);
-      publishToolEvent(runId, SceneEventType.TOOL_FAILED, toolName, args, null, 0L, err);
       history.add(new Turn("tool", "ERROR: " + err));
       return toolCallCount + 1;
     }
@@ -344,7 +359,6 @@ public class AgentRunService {
     if (!valid.valid()) {
       String err = "Invalid arguments for tool '" + toolName + "': " + valid.error() + " Call not executed.";
       persistToolCall(runId, toolName, args, null, "ERROR", 0L, err);
-      publishToolEvent(runId, SceneEventType.TOOL_FAILED, toolName, args, null, 0L, err);
       history.add(new Turn("tool", "ERROR: " + err));
       return toolCallCount + 1;
     }
@@ -354,7 +368,6 @@ public class AgentRunService {
           + "' with identical arguments was aborted before execution.";
       warnings.add(warn);
       persistToolCall(runId, toolName, args, null, "ERROR", 0L, warn);
-      publishToolEvent(runId, SceneEventType.TOOL_FAILED, toolName, args, null, 0L, warn);
       history.add(new Turn("tool", "ERROR: " + warn));
       return toolCallCount + 1;
     }
@@ -363,8 +376,6 @@ public class AgentRunService {
     McpAgentClient.ToolCallOutcome outcome = mcp.callTool(toolName, argMap);
     persistToolCall(runId, toolName, args, outcome.result(),
         outcome.ok() ? "OK" : "ERROR", outcome.durationMs(), outcome.errorMessage());
-    publishToolEvent(runId, outcome.ok() ? SceneEventType.TOOL_COMPLETED : SceneEventType.TOOL_FAILED,
-        toolName, args, outcome.result(), outcome.durationMs(), outcome.errorMessage());
     if (outcome.ok()) {
       history.add(new Turn("tool", toolName + " OK: " + truncate(
           outcome.result() == null ? "{}" : outcome.result().toString(), HISTORY_TOOL_RESULT_CHARS)));
@@ -374,15 +385,10 @@ public class AgentRunService {
           + outcome.errorMessage()));
       if ("STALE_REVISION".equals(outcome.errorCode()) && toolCallCount + 1 < props.getMaxToolCalls()
           && Instant.now().isBefore(deadline) && !isCancelled(runId)) {
-        publishToolEvent(runId, SceneEventType.TOOL_STARTED, "get_scene_context",
-            sceneContextArgs(sceneId), null, 0L, null);
         McpAgentClient.ToolCallOutcome reread = mcp.callTool("get_scene_context",
             Map.of("sceneId", sceneId.toString()));
         persistToolCall(runId, "get_scene_context", sceneContextArgs(sceneId),
             reread.result(), reread.ok() ? "OK" : "ERROR", reread.durationMs(), reread.errorMessage());
-        publishToolEvent(runId, reread.ok() ? SceneEventType.TOOL_COMPLETED : SceneEventType.TOOL_FAILED,
-            "get_scene_context", sceneContextArgs(sceneId), reread.result(),
-            reread.durationMs(), reread.errorMessage());
         if (reread.ok()) {
           history.add(new Turn("tool", "get_scene_context (re-read after STALE_REVISION): "
               + truncate(reread.result().toString(), HISTORY_TOOL_RESULT_CHARS)));
@@ -405,15 +411,10 @@ public class AgentRunService {
    */
   private ValidationOutcome validateNow(UUID runId, UUID sceneId, McpAgentClient mcp, int toolCallCount) {
     setStatus(runId, AgentRunStatus.VALIDATING);
-    publishToolEvent(runId, SceneEventType.TOOL_STARTED, "validate_layout",
-        sceneContextArgs(sceneId), null, 0L, null);
     McpAgentClient.ToolCallOutcome outcome = mcp.callTool("validate_layout",
         Map.of("sceneId", sceneId.toString()));
     persistToolCall(runId, "validate_layout", sceneContextArgs(sceneId),
         outcome.result(), outcome.ok() ? "OK" : "ERROR", outcome.durationMs(), outcome.errorMessage());
-    publishToolEvent(runId, outcome.ok() ? SceneEventType.TOOL_COMPLETED : SceneEventType.TOOL_FAILED,
-        "validate_layout", sceneContextArgs(sceneId), outcome.result(),
-        outcome.durationMs(), outcome.errorMessage());
     int count = toolCallCount + 1;
     if (!outcome.ok()) {
       return new ValidationOutcome(false, true,
@@ -469,7 +470,6 @@ public class AgentRunService {
 
   /** Terminal transition: never overwrites a CANCELLED (or other terminal) status. */
   private void finishRun(UUID runId, AgentRunStatus outcome, String summary, String error, int toolCallCount) {
-    AgentRun finished;
     synchronized (lockFor(runId)) {
       AgentRun run = runs.findById(runId).orElse(null);
       if (run == null || run.getStatus().isTerminal()) return;
@@ -480,71 +480,7 @@ public class AgentRunService {
       run.setDurationMs(durationMs(run));
       run.setToolCallCount((int) toolCalls.countByAgentRunId(runId));
       run.touch();
-      finished = runs.save(run);
-    }
-    // The terminal event is emitted only for a transition this call made,
-    // so a run cancelled from the request thread is never announced twice.
-    SceneEventType type = switch (outcome) {
-      case COMPLETED, PARTIALLY_COMPLETED -> SceneEventType.AGENT_COMPLETED;
-      case FAILED -> SceneEventType.AGENT_FAILED;
-      case CANCELLED -> SceneEventType.AGENT_CANCELLED;
-      default -> null;
-    };
-    if (type != null) {
-      publishAgentEvent(type, finished, terminalPayload(finished, summary, error));
-    }
-  }
-
-  // ---- realtime events ----
-
-  /**
-   * Publishes an agent-lifecycle event for a run. The envelope revision is
-   * the scene's current revision (0 when the scene is gone). A missing run
-   * row (deleted mid-run) means there is nothing to announce — skip.
-   */
-  private void publishAgentEvent(SceneEventType type, AgentRun run, JsonNode payload) {
-    if (run == null) return;
-    events.publish(SceneEvent.create(type, run.getProjectId(), run.getSceneId(),
-        run.getId(), null, sceneRevision(run.getSceneId()), payload));
-  }
-
-  /**
-   * Publishes a tool-call event for the run's persisted outcome. The
-   * payload carries the real arguments/result/error/duration — nothing is
-   * simulated. A missing run row means the run was deleted mid-run; skip.
-   */
-  private void publishToolEvent(UUID runId, SceneEventType type, String toolName,
-                                JsonNode args, JsonNode result, long durationMs, String error) {
-    AgentRun run = runs.findById(runId).orElse(null);
-    if (run == null) return;
-    ObjectNode payload = SceneEvent.newPayload();
-    payload.put("toolName", toolName == null ? "" : toolName);
-    payload.set("arguments", args == null ? MAPPER.createObjectNode() : args);
-    if (result != null) payload.set("result", result);
-    payload.put("durationMs", durationMs);
-    if (error != null) payload.put("error", error);
-    events.publish(SceneEvent.create(type, run.getProjectId(), run.getSceneId(),
-        run.getId(), null, sceneRevision(run.getSceneId()), payload));
-  }
-
-  /** Payload shared by the terminal agent events (status/summary/error/duration/tool calls). */
-  private ObjectNode terminalPayload(AgentRun run, String summary, String error) {
-    ObjectNode payload = SceneEvent.newPayload();
-    payload.put("status", run.getStatus().name());
-    if (summary != null) payload.put("summary", summary);
-    if (error != null) payload.put("error", error);
-    if (run.getDurationMs() != null) payload.put("durationMs", run.getDurationMs());
-    payload.put("toolCallCount", run.getToolCallCount());
-    return payload;
-  }
-
-  /** Current scene revision, or 0 when the scene cannot be read. */
-  private int sceneRevision(UUID sceneId) {
-    if (sceneId == null) return 0;
-    try {
-      return sceneRepo.findById(sceneId).map(Scene::getRevision).orElse(0);
-    } catch (Exception e) {
-      return 0;
+      runs.save(run);
     }
   }
 

@@ -1,10 +1,6 @@
 package com.scenemind.scenes;
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.scenemind.realtime.SceneEvent;
-import com.scenemind.realtime.SceneEventPublisher;
-import com.scenemind.realtime.SceneEventType;
 import com.scenemind.spatial.SpatialValidationDtos.ValidationResult;
 import com.scenemind.spatial.SpatialValidationService;
 import org.springframework.http.HttpStatus;
@@ -27,12 +23,9 @@ import java.util.UUID;
 public class SceneObjectController {
   private final SceneDomainService domain;
   private final SpatialValidationService validation;
-  private final SceneEventPublisher events;
-  private final ObjectMapper mapper;
 
-  public SceneObjectController(SceneDomainService domain, SpatialValidationService validation,
-                               SceneEventPublisher events, ObjectMapper mapper) {
-    this.domain = domain; this.validation = validation; this.events = events; this.mapper = mapper;
+  public SceneObjectController(SceneDomainService domain, SpatialValidationService validation) {
+    this.domain = domain; this.validation = validation;
   }
 
   @GetMapping("/api/v1/scenes/{sceneId}")
@@ -98,11 +91,7 @@ public class SceneObjectController {
       @PathVariable(required = false) UUID projectId) {
     Scene scene = resolve(projectId, sceneId, userId);
     JsonNode doc = domain.toResponse(scene).state();
-    ValidationResult result = validation.validate(doc);
-    events.publish(SceneEvent.create(SceneEventType.VALIDATION_COMPLETED,
-        scene.getProjectId(), scene.getId(), null, null, scene.getRevision(),
-        mapper.valueToTree(result)));
-    return result;
+    return validation.validate(doc);
   }
 
   /**
