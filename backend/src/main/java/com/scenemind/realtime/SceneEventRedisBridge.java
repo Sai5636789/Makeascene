@@ -28,10 +28,13 @@ import java.time.Duration;
  * {@code scenemind:events:*}. On receipt it dedupes by {@code eventId}
  * (a seen-key with a 10-minute expiry, set atomically with
  * {@code SET NX}) and forwards the event once to its STOMP topic via
- * {@link SimpMessagingTemplate}. The dedup makes the at-least-once Redis
- * hop safe if the same event is published twice (e.g. a retry), and it
- * also protects a multi-instance deployment where the publisher and the
- * listener run on different instances.
+ * {@link SimpMessagingTemplate}. The dedup is <em>per instance</em>
+ * (the seen-key includes this instance's id): a duplicate publish is
+ * forwarded once by each instance, and — critically — one instance
+ * claiming an event must not suppress delivery on another instance,
+ * which is what multi-instance fan-out needs. A global seen-set would
+ * break fan-out: the first instance to see an event would swallow it
+ * for every other instance's clients.
  *
  * <p>Single-instance live verification is the bar for this work;
  * multi-instance fan-out is <em>not</em> verified here (Docker Compose
@@ -43,10 +46,13 @@ public class SceneEventRedisBridge implements MessageListener {
 
   /** Redis channel prefix; the full channel is this + the project id. */
   public static final String CHANNEL_PREFIX = "scenemind:events:";
-  /** Seen-key prefix for dedup; the full key is this + the event id. */
+  /** Seen-key prefix for dedup; the full key is this + instance id + ":" + the event id. */
   public static final String SEEN_KEY_PREFIX = "scenemind:events:seen:";
   /** How long an event id stays in the seen-set. */
   public static final Duration SEEN_TTL = Duration.ofMinutes(10);
+
+  /** Unique per bridge instance: dedup is per instance, never global (see class Javadoc). */
+  private final String instanceId = java.util.UUID.randomUUID().toString();
 
   private final StringRedisTemplate redis;
   private final SimpMessagingTemplate messaging;
@@ -96,7 +102,7 @@ public class SceneEventRedisBridge implements MessageListener {
     }
     try {
       Boolean first = redis.opsForValue().setIfAbsent(
-          SEEN_KEY_PREFIX + event.eventId(), "1", SEEN_TTL);
+          SEEN_KEY_PREFIX + instanceId + ":" + event.eventId(), "1", SEEN_TTL);
       if (!Boolean.TRUE.equals(first)) {
         log.debug("dropping duplicate scene event {} {}", event.eventId(), event.eventType());
         return;
