@@ -224,4 +224,59 @@ describe('SceneSyncService', () => {
     expect(api.getScene).toHaveBeenCalledTimes(1);
     expect(state.roomObjectIds()).toEqual(['floor-1', 'wall-1']);
   });
+
+  it('duplicateObject posts a copy with a new id, " copy" name, and +0.5 m X offset', async () => {
+    const { api, state, sync } = setup();
+    const obj = state.addObject('box');
+    const copy = await sync.duplicateObject(obj.id);
+    expect(copy).not.toBeNull();
+    expect(api.addSceneObject).toHaveBeenCalledTimes(1);
+    const posted = api.addSceneObject.mock.calls[0][2] as SceneObject;
+    expect(posted.id).not.toBe(obj.id);
+    expect(posted.name).toBe('Box 1 copy');
+    expect(posted.position).toEqual([obj.position[0] + 0.5, obj.position[1], obj.position[2]]);
+    expect(state.objectCount()).toBe(2);
+    expect(state.revision()).toBe(1);
+    expect(sync.toast()?.message).toContain('Duplicated Box 1.');
+  });
+
+  it('duplicateObject returns null when the object is gone', async () => {
+    const { api, sync } = setup();
+    const copy = await sync.duplicateObject('missing-id');
+    expect(copy).toBeNull();
+    expect(api.addSceneObject).not.toHaveBeenCalled();
+  });
+
+  it('persistObjectPatch saves a partial patch and adopts the revision', async () => {
+    const { api, state, sync } = setup();
+    const obj = state.addObject('box');
+    await sync.persistObjectPatch(obj.id, { visible: false });
+    expect(api.patchSceneObject).toHaveBeenCalledWith(
+      expect.anything(),
+      obj.id,
+      0,
+      { visible: false },
+    );
+    expect(state.revision()).toBe(1);
+    expect(state.selectedObject()?.visible).toBe(false);
+  });
+
+  it('a non-stale 409 surfaces the server message and does NOT reload', async () => {
+    const { api, state, sync } = setup();
+    const obj = state.addObject('box');
+    api.patchSceneObject.mockImplementationOnce(() =>
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            error: { code: 'AGENT_RUN_ACTIVE', message: 'An agent run is active — manual edits are paused.' },
+          }),
+      ),
+    );
+    await sync.persistObjectPatch(obj.id, { visible: false });
+    expect(api.getScene).not.toHaveBeenCalled();
+    expect(sync.toast()?.message).toBe('An agent run is active — manual edits are paused.');
+    expect(sync.toast()?.kind).toBe('error');
+    expect(state.revision()).toBe(0);
+  });
 });

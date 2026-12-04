@@ -6,7 +6,7 @@ import {
   RoomRequest,
   ServerValidationResult,
 } from './api.service';
-import { newAssetObject, SceneStateService } from './scene-state.service';
+import { createObjectId, newAssetObject, SceneStateService } from './scene-state.service';
 import { AssetDefinition } from '../assets/asset-catalog';
 import { findFreeSpawnPosition } from '../utils/spatial-placement';
 import { SceneObject, Vec3 } from '../models/scene';
@@ -50,6 +50,11 @@ export class SceneSyncService {
     this.sceneId = sceneId;
   }
 
+  /** Project the sync context belongs to (used for the realtime subscription). */
+  getProjectId(): string {
+    return this.projectId;
+  }
+
   showToast(message: string, kind: 'info' | 'error' = 'info'): void {
     if (this.toastTimer) clearTimeout(this.toastTimer);
     this.toastSignal.set({ message, kind });
@@ -90,6 +95,11 @@ export class SceneSyncService {
       return res.object;
     } catch (err) {
       if (this.isConflict(err)) {
+        const rejection = this.rejectionMessage(err as HttpErrorResponse);
+        if (rejection) {
+          this.showToast(rejection, 'error');
+          return null;
+        }
         await this.reloadScene();
         // The scene may have changed under us: re-scan for a free spot
         // against the reloaded objects before retrying once.
@@ -113,8 +123,10 @@ export class SceneSyncService {
 
   /**
    * Persist a finished transform (drag end) via PATCH. Called only when a
-   * drag finishes — never on every mousemove. On 409, reloads the
-   * authoritative scene and tells the user.
+   * drag finishes — never on every mousemove. On a stale 409, reloads the
+   * authoritative scene and tells the user; on any other 409 (e.g. the
+   * backend rejecting a mutation while an agent run is active) the
+   * server's message is shown instead.
    */
   async persistTransform(id: string, position: Vec3, rotation: Vec3, scale: Vec3): Promise<void> {
     try {
@@ -128,16 +140,63 @@ export class SceneSyncService {
       this.state.upsertObject(res.object);
       this.state.applyServerRevision(res.revision);
     } catch (err) {
-      if (this.isConflict(err)) {
-        await this.reloadScene();
-        this.showToast(STALE_TOAST, 'error');
-        return;
-      }
+      if (await this.handleConflict(err)) return;
       this.showToast(this.describeError(err, 'Could not save the move.'), 'error');
     }
   }
 
-  /** Delete one object via DELETE. On 409, reloads and tells the user. */
+  /**
+   * Persist one partial object patch (rename, visibility, material,
+   * dimensions, …) via PATCH with the current expectedRevision. The
+   * properties panel and hierarchy use this so edits reach the server
+   * immediately instead of waiting for a full-document Save.
+   */
+  async persistObjectPatch(id: string, patch: Partial<SceneObject>): Promise<void> {
+    try {
+      const res = await firstValueFrom(
+        this.api.patchSceneObject(this.sceneId, id, this.state.revision(), patch),
+      );
+      this.state.upsertObject(res.object);
+      this.state.applyServerRevision(res.revision);
+    } catch (err) {
+      if (await this.handleConflict(err)) return;
+      this.showToast(this.describeError(err, 'Could not save the change.'), 'error');
+    }
+  }
+
+  /**
+   * Duplicate one object: a server-side copy (new id, "<name> copy",
+   * nudged +0.5 m in X so it does not stack on the original) via POST
+   * .../objects with the current expectedRevision.
+   */
+  async duplicateObject(id: string): Promise<SceneObject | null> {
+    const source = this.state.scene()?.objects.find((o) => o.id === id);
+    if (!source) {
+      this.showToast('Could not duplicate — the object was not found.', 'error');
+      return null;
+    }
+    const copy: SceneObject = {
+      ...structuredClone(source),
+      id: createObjectId(),
+      name: `${source.name} copy`,
+      position: [source.position[0] + 0.5, source.position[1], source.position[2]],
+    };
+    try {
+      const res = await firstValueFrom(
+        this.api.addSceneObject(this.sceneId, this.state.revision(), copy),
+      );
+      this.state.upsertObject(res.object);
+      this.state.applyServerRevision(res.revision);
+      this.showToast(`Duplicated ${source.name}.`);
+      return res.object;
+    } catch (err) {
+      if (await this.handleConflict(err)) return null;
+      this.showToast(this.describeError(err, 'Could not duplicate the object.'), 'error');
+      return null;
+    }
+  }
+
+  /** Delete one object via DELETE. On 409, see persistTransform. */
   async deleteObject(id: string): Promise<void> {
     try {
       const res = await firstValueFrom(
@@ -146,11 +205,7 @@ export class SceneSyncService {
       this.state.deleteObject(id);
       this.state.applyServerRevision(res.revision);
     } catch (err) {
-      if (this.isConflict(err)) {
-        await this.reloadScene();
-        this.showToast(STALE_TOAST, 'error');
-        return;
-      }
+      if (await this.handleConflict(err)) return;
       this.showToast(this.describeError(err, 'Could not delete the object.'), 'error');
     }
   }
@@ -188,11 +243,7 @@ export class SceneSyncService {
         this.state.deleteObject(id);
         this.state.applyServerRevision(res.revision);
       } catch (err) {
-        if (this.isConflict(err)) {
-          await this.reloadScene();
-          this.showToast(STALE_TOAST, 'error');
-          return false;
-        }
+        if (await this.handleConflict(err)) return false;
         this.showToast(this.describeError(err, 'Could not remove the old room.'), 'error');
         return false;
       }
@@ -219,11 +270,7 @@ export class SceneSyncService {
       this.state.applyServerRevision(res.revision);
       this.showToast('Suggested placement applied.');
     } catch (err) {
-      if (this.isConflict(err)) {
-        await this.reloadScene();
-        this.showToast(STALE_TOAST, 'error');
-        return;
-      }
+      if (await this.handleConflict(err)) return;
       this.showToast(this.describeError(err, 'Could not apply the suggestion.'), 'error');
     }
   }
@@ -261,6 +308,38 @@ export class SceneSyncService {
 
   private isConflict(err: unknown): boolean {
     return err instanceof HttpErrorResponse && err.status === 409;
+  }
+
+  /**
+   * The server's own message for a 409 that is NOT a stale revision —
+   * e.g. the backend rejecting a mutation while an agent run is active.
+   * A STALE_REVISION 409 (or a 409 with no message) returns null so the
+   * caller takes the stale path (reload + stale toast) instead.
+   */
+  private rejectionMessage(err: HttpErrorResponse): string | null {
+    const body = err.error as { code?: unknown; message?: unknown } | null;
+    if (!body || typeof body !== 'object') return null;
+    if (body['code'] === 'STALE_REVISION') return null;
+    return typeof body['message'] === 'string' && body['message'] ? body['message'] : null;
+  }
+
+  /**
+   * Handle a 409 from any mutation: stale revision → reload the
+   * authoritative scene and show the stale toast; any other 409 →
+   * surface the server's rejection message and do NOT reload (local
+   * state is still valid — the mutation was simply refused). Returns
+   * true when the error was a 409.
+   */
+  private async handleConflict(err: unknown): Promise<boolean> {
+    if (!this.isConflict(err)) return false;
+    const rejection = this.rejectionMessage(err as HttpErrorResponse);
+    if (rejection) {
+      this.showToast(rejection, 'error');
+      return true;
+    }
+    await this.reloadScene();
+    this.showToast(STALE_TOAST, 'error');
+    return true;
   }
 
   private describeError(err: unknown, fallback: string): string {

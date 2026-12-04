@@ -162,4 +162,34 @@ describe('SceneStateService', () => {
     expect(service.roomExists()).toBe(false);
     expect(service.roomBounds()).toBeNull();
   });
+
+  it('applyRemoteObject upserts without stealing the selection or marking dirty', () => {
+    const service = setup();
+    const first = service.addObject('box');
+    const second = service.addObject('box');
+    expect(service.selectedId()).toBe(second.id);
+    expect(service.dirty()).toBe(true);
+    service.markSaved(service.scene()!);
+    expect(service.dirty()).toBe(false);
+    const remote = { ...first, position: [5, 0.5, 0] as [number, number, number] };
+    service.applyRemoteObject(remote);
+    expect(service.objects().find((o) => o.id === first.id)?.position).toEqual([5, 0.5, 0]);
+    expect(service.selectedId()).toBe(second.id);
+    expect(service.dirty()).toBe(false);
+  });
+
+  it('removeRemoteObject removes without marking dirty and clears a removed selection', () => {
+    const service = setup();
+    const first = service.addObject('box');
+    const second = service.addObject('box');
+    service.markSaved(service.scene()!);
+    service.removeRemoteObject(first.id);
+    expect(service.objects().map((o) => o.id)).toEqual([second.id]);
+    expect(service.dirty()).toBe(false);
+    expect(service.selectedId()).toBe(second.id);
+    service.removeRemoteObject(second.id);
+    expect(service.objects()).toEqual([]);
+    expect(service.selectedId()).toBeNull();
+    expect(service.dirty()).toBe(false);
+  });
 });
