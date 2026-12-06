@@ -344,6 +344,44 @@ describe('RealtimeService', () => {
     expect(seen[0].durationMs).toBe(120);
   });
 
+  it('re-subscribes on reconnect and applies events after the socket recovers', () => {
+    const { service, state, stub, api } = setup();
+    service.connect(PROJECT_ID, SCENE_ID);
+    stub.triggerConnect();
+    stub.deliver(`/topic/projects/${PROJECT_ID}/scene-events`, envelope());
+    expect(state.objects().map((o) => o.id)).toEqual(['box-1', 'box-2']);
+    stub.triggerClose();
+    expect(service.connectionState()).toBe('reconnecting');
+    // The library reconnects and onConnect re-establishes all three topics.
+    stub.triggerConnect();
+    expect(service.connectionState()).toBe('connected');
+    expect([...stub.subscriptions.keys()]).toEqual([
+      `/topic/projects/${PROJECT_ID}/scene-events`,
+      `/topic/projects/${PROJECT_ID}/agent-events`,
+      `/topic/projects/${PROJECT_ID}/validation-events`,
+    ]);
+    stub.deliver(
+      `/topic/projects/${PROJECT_ID}/scene-events`,
+      envelope({ eventId: 'evt-after-reconnect', eventType: 'OBJECT_UPDATED', revision: 2, payload: { object: box('box-2', 5) } }),
+    );
+    expect(state.objects().find((o) => o.id === 'box-2')?.position[0]).toBe(5);
+    expect(state.revision()).toBe(2);
+    expect(api.getScene).not.toHaveBeenCalled();
+  });
+
+  it('still dedupes an eventId seen before a disconnect after reconnecting', () => {
+    const { service, state, stub } = setup();
+    service.connect(PROJECT_ID, SCENE_ID);
+    stub.triggerConnect();
+    const event = envelope();
+    stub.deliver(`/topic/projects/${PROJECT_ID}/scene-events`, event);
+    stub.triggerClose();
+    stub.triggerConnect();
+    stub.deliver(`/topic/projects/${PROJECT_ID}/scene-events`, event);
+    expect(state.objects().filter((o) => o.id === 'box-2')).toHaveLength(1);
+    expect(state.revision()).toBe(1);
+  });
+
   it('reports reconnecting on an unexpected close and offline on disconnect', () => {
     const { service, stub } = setup();
     service.connect(PROJECT_ID, SCENE_ID);
