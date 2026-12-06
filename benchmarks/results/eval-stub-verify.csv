@@ -1,0 +1,11 @@
+prompt_id,prompt,approach,model,status,created_objects,invalid_asset_refs,collisions,boundary_violations,unsupported_placements,warnings,success,duration_ms,tool_calls,corrections,final_validation,error
+p1-living-room,"Create a 6x5 m living room with a sofa, coffee table, TV, two plants and warm lighting",A-direct-json,stub (no live model),COMPLETED,10,0,0,0,0,0,1,590,0,0,VALID,
+p1-living-room,"Create a 6x5 m living room with a sofa, coffee table, TV, two plants and warm lighting",B-mcp-agentic,stub (no live model),COMPLETED,10,0,0,0,0,0,1,2301,10,0,VALID,
+p2-office,"Create an office with 4 desks, 4 chairs and a bookshelf",A-direct-json,stub (no live model),COMPLETED,14,0,0,0,0,0,1,906,0,0,VALID,
+p2-office,"Create an office with 4 desks, 4 chairs and a bookshelf",B-mcp-agentic,stub (no live model),COMPLETED,14,0,0,0,0,0,1,2331,13,0,VALID,
+p3-move-sofa,Move the sofa closer to the TV and make it dark blue,A-direct-json,stub (no live model),COMPLETED,10,0,0,0,0,0,1,716,0,0,VALID,
+p3-move-sofa,Move the sofa closer to the TV and make it dark blue,B-mcp-agentic,stub (no live model),COMPLETED,10,0,0,0,0,0,1,1633,5,2,VALID,
+p4-fix-overlap,Find the overlapping furniture and correct the layout,A-direct-json,stub (no live model),COMPLETED,7,0,0,0,0,0,1,814,0,0,VALID,
+p4-fix-overlap,Find the overlapping furniture and correct the layout,B-mcp-agentic,stub (no live model),COMPLETED,7,0,0,0,0,0,1,1088,5,1,VALID,
+p5-floor-lamps,Add two floor lamps near the sofa,A-direct-json,stub (no live model),COMPLETED,8,0,0,0,0,0,1,504,0,0,VALID,
+p5-floor-lamps,Add two floor lamps near the sofa,B-mcp-agentic,stub (no live model),COMPLETED,12,0,0,0,0,0,1,788,5,0,VALID,
