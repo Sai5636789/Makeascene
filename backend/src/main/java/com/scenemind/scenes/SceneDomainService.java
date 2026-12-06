@@ -192,9 +192,19 @@ public class SceneDomainService {
     return scene;
   }
 
+  /**
+   * Deletes a scene (owner-scoped). A scene with an active agent run
+   * (QUEUED/RUNNING/VALIDATING) cannot be deleted: the run's next
+   * tool-call insert would fail on the cascade-deleted run row, so the
+   * delete is rejected with 409 {@code ACTIVE_AGENT_RUN} instead — cancel
+   * the run first, then delete. This is the same guard human mutations
+   * already go through ({@link #checkHumanMutationAllowed}).
+   */
   @Transactional
   public void delete(UUID projectId, UUID sceneId, UUID ownerId) {
-    scenes.delete(get(projectId, sceneId, ownerId));
+    Scene scene = get(projectId, sceneId, ownerId);
+    checkHumanMutationAllowed(scene.getId());
+    scenes.delete(scene);
   }
 
   /**

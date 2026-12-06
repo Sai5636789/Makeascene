@@ -29,7 +29,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /**
- * One run per scene at a time (see docs/agent-runs.md).
+ * One run per scene at a time, and no deleting a scene/project out from
+ * under a live run (see docs/agent-runs.md).
  *
  * <p>Model stubbed: the first model turn of a run blocks on a latch, so
  * the run sits in RUNNING deterministically while the test posts a second
@@ -140,6 +141,51 @@ class AgentRunConcurrencyTest {
     JsonNode secondTerminal = pollUntilTerminal(mvc, ctx, secondRunId, 30_000);
     assertEquals("COMPLETED", secondTerminal.path("status").asText(),
         "a new run is accepted once the previous one is terminal: " + secondTerminal);
+  }
+
+  @Test
+  void deleteSceneDuringActiveRunReturns409() throws Exception {
+    String runId = createRun(mvc, ctx, "run guarding its scene");
+    lastRunId = runId;
+    pollUntilRunning(runId, 15_000);
+
+    MvcResult blocked = mvc.perform(delete("/api/v1/projects/" + ctx.projectId()
+            + "/scenes/" + ctx.sceneId())
+            .header("Authorization", "Bearer " + ctx.token()))
+        .andExpect(status().isConflict()).andReturn();
+    JsonNode body = M.readTree(blocked.getResponse().getContentAsString());
+    assertEquals("ACTIVE_AGENT_RUN", body.path("code").asText());
+    assertEquals(runId, body.path("runId").asText());
+    assertEquals(ctx.sceneId(), body.path("sceneId").asText());
+
+    StubAgentLlmClient.blockLatch.countDown();
+    pollUntilTerminal(mvc, ctx, runId, 30_000);
+    mvc.perform(delete("/api/v1/projects/" + ctx.projectId() + "/scenes/" + ctx.sceneId())
+            .header("Authorization", "Bearer " + ctx.token()))
+        .andExpect(status().isNoContent());
+    lastRunId = null; // scene (and its run row) is gone; teardown must not wait on it
+  }
+
+  @Test
+  void deleteProjectDuringActiveRunReturns409() throws Exception {
+    String runId = createRun(mvc, ctx, "run guarding its project");
+    lastRunId = runId;
+    pollUntilRunning(runId, 15_000);
+
+    MvcResult blocked = mvc.perform(delete("/api/v1/projects/" + ctx.projectId())
+            .header("Authorization", "Bearer " + ctx.token()))
+        .andExpect(status().isConflict()).andReturn();
+    JsonNode body = M.readTree(blocked.getResponse().getContentAsString());
+    assertEquals("ACTIVE_AGENT_RUN", body.path("code").asText());
+    assertEquals(runId, body.path("runId").asText());
+    assertEquals(ctx.sceneId(), body.path("sceneId").asText());
+
+    StubAgentLlmClient.blockLatch.countDown();
+    pollUntilTerminal(mvc, ctx, runId, 30_000);
+    mvc.perform(delete("/api/v1/projects/" + ctx.projectId())
+            .header("Authorization", "Bearer " + ctx.token()))
+        .andExpect(status().isNoContent());
+    lastRunId = null; // project (and its run row) is gone; teardown must not wait on it
   }
 
   /** Polls GET until the run reaches RUNNING (or the timeout expires). */
