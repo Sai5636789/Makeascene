@@ -64,7 +64,7 @@ this envelope:
 | `OBJECT_REMOVED` | An object is removed (`DELETE …/objects/{id}`, MCP `remove_object`) | `{objectId, name}` of the removed object |
 | `SCENE_UPDATED` | The full document is saved (`PUT …/scenes/{id}`), lighting is changed, or a room is built (`POST …/room`, MCP `create_room`) | `{revision}` plus, for lighting, the merged `lighting` block; for a room, `objectIds` + `names` |
 | `SCENE_SAVED` | The full document is saved (`PUT …/scenes/{id}`) or a checkpoint is written (`SceneDomainService.checkpoint`, MCP `save_scene`) | `{revision}` plus `checkpointId` and `description` for checkpoints |
-| `VERSION_RESTORED` | A checkpoint is restored (checkpoints owner — same `SceneEventPublisher.publish` API) | `{revision}` plus the restored version's id (shape defined by the restore endpoint) |
+| `VERSION_RESTORED` | A checkpoint is restored via `POST .../versions/{versionId}/restore` | `{restoredFromVersionId, restoredFromRevision, newRevision}` in the payload, `revision` = the new revision |
 
 A full-document save emits both `SCENE_UPDATED` (the document changed)
 and `SCENE_SAVED` (the new revision was persisted); a checkpoint emits
@@ -148,3 +148,15 @@ emits exactly `AGENT_STARTED` then `AGENT_FAILED`, with 0 tool calls.
 4. On reconnect, or on any revision mismatch (a later event arrives
    with a `revision` that skips one), reload the scene via REST; the
    database, not the event stream, is authoritative.
+
+## Verified (final verification, 2026-11-30)
+
+- Two-tab live sync against the real stack: an object added in one tab
+  appeared in the second tab's hierarchy with no refresh (Plant A,
+  revision 5), and the status bar showed `Live: connected`.
+- Agent-run events over the socket: `AGENT_STARTED` then `AGENT_FAILED`
+  (Ollama down), observed in order by the raw STOMP probe on Day 4 and
+  reflected in the agent panel on Day 5 (FAILED badge + verbatim error).
+- Unauthorized SUBSCRIBE to another user's project topics is dropped
+  and answered with `FORBIDDEN` on `/user/queue/errors`; no events leak.
+- Multi-instance fan-out remains unverified (see "Delivery guarantees").

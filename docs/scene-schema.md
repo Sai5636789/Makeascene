@@ -41,7 +41,7 @@ changing all three together.
 | `assetId` | string | **Required when `type` is `asset`**; references an asset row |
 | `position` | [x, y, z] numbers | Meters, pivot in world space |
 | `rotation` | [x, y, z] numbers | Radians, Euler XYZ about the pivot |
-| `scale` | [x, y, z] numbers | Factors about the pivot; components must be non-zero |
+| `scale` | [x, y, z] numbers | Factors about the pivot; components must be positive (> 0) |
 | `dimensions` | object | Geometry parameters in meters (all > 0 when present): box `width/height/depth`; sphere `radius`; cylinder `radiusTop/radiusBottom/height`; plane `width/height`; cone `radius/height` |
 | `material` | object | `color` (#rrggbb, required); `metalness`, `roughness`, `opacity` 0..1 |
 | `visible` | boolean | Hidden objects are not rendered but stay in the document |
@@ -59,8 +59,14 @@ changing all three together.
   `scene_versions` with that revision and a snapshot of the state.
 - Validation: the document is checked against the JSON Schema (via
   `SceneValidator`, networknt json-schema-validator) plus the extra rules
-  above (`assetId` required for asset objects, non-zero scale). Failures
+  above (`assetId` required for asset objects, positive scale). Failures
   return **400** with the violations listed.
+- **Export / import use this exact document:** `GET /api/v1/scenes/{id}`
+  returns the document as `state` — that JSON is the export file, and
+  `POST .../import` accepts the same document back (its `sceneId`,
+  `name`, and `revision` are ignored and forced to the target scene).
+  Import validates it twice (schema, then spatial) before writing
+  anything; see `docs/api-contracts.md`.
 - The MCP tool `validate_layout` performs the same validation over the
   MCP endpoint (`POST /mcp`), plus the spatial checks in
   `docs/mcp-tools.md`.
