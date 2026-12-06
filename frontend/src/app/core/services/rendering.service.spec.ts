@@ -47,4 +47,14 @@ describe('RenderingService (geometry + transform math, no WebGL)', () => {
     expect(RenderingService.degreesToRadians([90, 180, 0])).toEqual([Math.PI / 2, Math.PI, 0]);
     expect(RenderingService.radiansToDegrees([Math.PI, 0, -Math.PI / 2])).toEqual([180, 0, -90]);
   });
+
+  it('capturePng returns null when the renderer was never created', () => {
+    const service = new RenderingService();
+    expect(service.capturePng()).toBeNull();
+  });
+
+  it('exportGlb throws when no scene is loaded', async () => {
+    const service = new RenderingService();
+    await expect(service.exportGlb()).rejects.toThrow('No scene is loaded');
+  });
 });

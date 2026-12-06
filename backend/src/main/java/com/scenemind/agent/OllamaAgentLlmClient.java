@@ -9,13 +9,6 @@ import org.springframework.ai.ollama.OllamaChatModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.time.Duration;
-import java.util.Optional;
-
 /**
  * The production {@link AgentLlmClient}: one structured decision per turn
  * from Ollama (Spring AI {@code OllamaChatModel}).
@@ -42,47 +35,11 @@ public class OllamaAgentLlmClient implements AgentLlmClient {
 
   private final ChatClient chatClient;
   private final String model;
-  private final String baseUrl;
 
   public OllamaAgentLlmClient(OllamaChatModel chatModel,
-                              @Value("${spring.ai.ollama.chat.model:qwen2.5:7b}") String model,
-                              @Value("${spring.ai.ollama.base-url:http://localhost:11434}") String baseUrl) {
+                              @Value("${spring.ai.ollama.chat.model:qwen2.5:7b}") String model) {
     this.chatClient = ChatClient.builder(chatModel).build();
     this.model = model;
-    this.baseUrl = baseUrl;
-  }
-
-  /**
-   * Probes Ollama with a short-timeout GET of {@code /api/tags}: any 2xx
-   * means the server is up (the model itself may still be missing — that
-   * failure surfaces on the first model call, after the checkpoint).
-   * Anything else — connection refused, timeout, non-2xx — returns the
-   * same "Ollama is unavailable" error {@link #nextTurn} produces, so the
-   * orchestrator can fail the run before writing the pre-run checkpoint.
-   */
-  @Override
-  public Optional<String> reachabilityError() {
-    String url = baseUrl.endsWith("/") ? baseUrl + "api/tags" : baseUrl + "/api/tags";
-    try {
-      HttpClient client = HttpClient.newBuilder()
-          .connectTimeout(Duration.ofSeconds(2))
-          .build();
-      HttpRequest request = HttpRequest.newBuilder(URI.create(url))
-          .timeout(Duration.ofSeconds(3))
-          .GET()
-          .build();
-      HttpResponse<Void> response = client.send(request, HttpResponse.BodyHandlers.discarding());
-      if (response.statusCode() >= 200 && response.statusCode() < 300) return Optional.empty();
-      return Optional.of(unavailableMessage("GET " + url + " returned HTTP " + response.statusCode()));
-    } catch (Exception e) {
-      return Optional.of(unavailableMessage(rootMessage(e)));
-    }
-  }
-
-  /** The shared "Ollama is unavailable" wording (same family as the chat 503). */
-  private String unavailableMessage(String cause) {
-    return "Ollama is unavailable (model " + model + ", base URL from OLLAMA_BASE_URL). "
-        + "Install Ollama on the host and pull the model; see README. Cause: " + cause;
   }
 
   @Override
@@ -96,7 +53,9 @@ public class OllamaAgentLlmClient implements AgentLlmClient {
           .call()
           .content();
     } catch (Exception e) {
-      throw new LlmUnavailableException(unavailableMessage(rootMessage(e)), e);
+      throw new LlmUnavailableException(
+          "Ollama is unavailable (model " + model + ", base URL from OLLAMA_BASE_URL). "
+              + "Install Ollama on the host and pull the model; see README. Cause: " + rootMessage(e), e);
     }
     if (content == null || content.isBlank()) {
       log.warn("ollama agent: empty reply; treating as done with no summary");

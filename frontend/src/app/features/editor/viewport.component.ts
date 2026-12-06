@@ -123,6 +123,16 @@ export class ViewportComponent implements OnDestroy {
     this.rendering.focusSelected();
   }
 
+  /** PNG screenshot of the current viewport, or null when WebGL is not running. */
+  captureScreenshot(): string | null {
+    return this.rendering.capturePng();
+  }
+
+  /** Binary GLB export of the scene's objects. */
+  exportGlb(): Promise<Blob> {
+    return this.rendering.exportGlb();
+  }
+
   ngOnDestroy(): void {
     this.rendering.dispose();
   }

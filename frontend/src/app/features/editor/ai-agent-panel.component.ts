@@ -511,7 +511,7 @@ export class AiAgentPanelComponent implements OnDestroy {
     if (this.sceneRefreshedFor === run.id) return;
     this.sceneRefreshedFor = run.id;
     void this.sync
-      .reloadScene()
+      .reloadSceneAndReseedHistory()
       .then(() => {
         if (run.status === 'COMPLETED' || run.status === 'PARTIALLY_COMPLETED') {
           this.sync.showToast('Scene updated by the agent.');

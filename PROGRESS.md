@@ -587,85 +587,6 @@ server (:4200). **Console errors: 0. Page errors: 0. Failed requests:
   command line and kills it — use a self-excluding pattern
   (`spring-boot:ru[n]`) or kill by PID.
 
-## Final audit — backend fixes (verified 2026-11-30)
-
-Branch `feature/final-audit-fixes` (local only, not pushed to GitHub,
-not merged). Backend **91/91 tests** (86 at Day 4 + 5 new), full suite
-re-run on the branch (see Tests table). No frontend changes, no schema
-changes, no Flyway migration.
-
-- **Concurrent runs rejected (was a Day 4 follow-up):**
-  `AgentRunService.createRun` now checks for an active
-  (QUEUED/RUNNING/VALIDATING) run on the scene and rejects a second
-  create with 409 `ACTIVE_AGENT_RUN` carrying the active run id
-  (the existing structured body — same code the human-mutation guard
-  already returns). Creation is serialized on a per-scene in-memory
-  lock, so two concurrent creates cannot both pass the check on one
-  instance. New `AgentRunConcurrencyTest` (4 tests, stubbed LLM held
-  in RUNNING): second run → 409 naming the active run, first run
-  untouched; a new run is accepted once the previous one is terminal.
-- **Pre-run checkpoint no longer bumps the revision on an Ollama-down
-  run:** `AgentRunService` probes Ollama before the checkpoint —
-  `AgentLlmClient.reachabilityError()` (new default: reachable), with
-  the production check in `OllamaAgentLlmClient` (short-timeout GET of
-  `{ollama-base-url}/api/tags`, 2 s connect / 3 s request; any 2xx =
-  reachable, anything else = the same "Ollama is unavailable" error
-  the model call produces). An Ollama-down run now ends FAILED with 0
-  tool calls and the scene revision untouched (fresh scene stays 0, 1
-  version row). New test `AgentRunApiTest.
-  ollamaDownRunLeavesRevisionUnchanged` proves it. The probe only
-  covers "Ollama already down at run start": Ollama going down between
-  probe and first model call, or Ollama up with the model missing,
-  still fails after the checkpoint — `AgentRunCheckpointTest.
-  failedRunWritesOnlyPreRunCheckpoint` now documents that it models
-  exactly this residual case (stub reports reachable, first call
-  fails; revision 0 → 1 from the checkpoint).
-- **Scene/project delete during an active run rejected (was
-  unguarded, quiet-abort only):** `SceneDomainService.delete` now runs
-  the same `checkHumanMutationAllowed` guard as human mutations, and
-  `ProjectService.delete` (new deps: `SceneRepository` +
-  `ActiveAgentRunChecker`) checks every scene of the project — either
-  returns 409 `ACTIVE_AGENT_RUN` naming the blocking run and scene.
-  Cancel the run first, then delete. Covered by
-  `AgentRunConcurrencyTest` (delete scene → 409, then 204 after the
-  run is terminal; same for project delete). The `RunGoneException`
-  quiet-abort path is kept as the backstop for a run created in the
-  tiny check-then-delete window.
-- **`save_scene` description not persisted — DOCUMENTED ONLY, no
-  change:** confirmed `docs/mcp-tools.md` §8 already states the
-  description is validated/returned/logged but not persisted because
-  `scene_versions` has no description column by design. No schema
-  change, per the audit brief.
-- **Verification hazard found (environmental, not code):** the first
-  full-suite run on this branch reported 91 run / 0 failures / 6
-  errors — all `SceneVersionAndGuardTest` context-load failures with
-  `FATAL: remaining connection slots are reserved` from Postgres
-  (`max_connections` 100). A parallel worker's surefire JVM
-  (`scenemind-ai-templates/backend`, started 10:17) was running its
-  own suite against the same Postgres at the same time; combined
-  Hikari pools exhausted the slots. Re-ran after that JVM exited
-  (1 connection left): **91/91, BUILD SUCCESS**. Lesson for parallel
-  workers sharing one Postgres: stagger full-suite runs, or the
-  context that loads last fails on connections, not on code.
-
-### Remaining known limitations (after this audit)
-
-- Single-instance guards: the second-run 409 and the delete 409 are
-  airtight on one backend (per-scene lock + committed-row check) but
-  best-effort across two backend instances — no DB-level guard (a
-  partial unique index on `agent_runs` for active statuses would close
-  it). The deployment runs a single backend. Documented in
-  `docs/agent-runs.md`.
-- Pre-run probe gap (above): Ollama failing between probe and first
-  model call, or a missing model, still bumps the revision via the
-  checkpoint.
-- Probe log noise in this VM: the sandbox answers the probe's GET to
-  `localhost:11434` with a malformed chunked response, so the JDK
-  HttpClient prints an `IOException: chunked transfer encoding …
-  EOF reached while reading` stack trace to stderr once per
-  Ollama-down run start. Harmless (caught, run still fails cleanly
-  with the clear error) — not an app failure.
-
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
 - **Backend boots and serves** (port 8080): `GET /api/v1/health` →
@@ -862,10 +783,10 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 91, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.** (86 at Day 4 + 4 concurrency
-+ 1 Ollama-down revision test, full suite re-run on the final-audit
-branch 2026-11-30.)
+Backend `cd backend && ./mvnw test` — **Tests run: 86, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (69 at Day 3 + 5 realtime
+events + 11 checkpoints/guard/auth + 1 concurrent-revision
+regression test, full suite re-run on merged Day 4 main 2026-11-30.)
 
 | Test class | Tests | Covers |
 |---|---|---|
@@ -885,8 +806,7 @@ branch 2026-11-30.)
 | `McpServerToolsTest` | 13 | All 9 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404, warm-lighting apply + partial-update preservation |
 | `McpVerificationClientTest` | 1 | 10-step verification sequence over the real protocol |
 | `McpAgentClientTest` | 1 | Agent's genuine MCP client over the real protocol: discover 9 tools, context → search → add → validate → save, persisted scene confirmed via REST; stale revision is a structured outcome |
-| `AgentRunApiTest` | 6 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; Ollama-down run leaves the scene revision unchanged (no pre-run checkpoint); cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
-| `AgentRunConcurrencyTest` | 4 | Second run on a scene with an active run → 409 ACTIVE_AGENT_RUN naming the active run; new run accepted once the previous run is terminal; scene delete and project delete during an active run → 409, succeeding once terminal |
+| `AgentRunApiTest` | 5 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 | `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
 
@@ -982,14 +902,13 @@ persistence guards.
   is still unverified.
 - **Day 3 toast nit — FIXED in Day 4:** the panel now toasts "Scene
   updated by the agent." only for COMPLETED / PARTIALLY_COMPLETED.
-- **Concurrent runs on one scene — FIXED in the final audit:**
-  a second run is now rejected with 409 `ACTIVE_AGENT_RUN` (see
-  "Final audit — backend fixes"); the old follow-up note is superseded.
-- **Scene/project delete during an active run — FIXED in the final
-  audit:** delete is now rejected with 409 `ACTIVE_AGENT_RUN` while a
-  run is active (cancel first); the `RunGoneException` quiet abort
-  remains only as the backstop for a run created in the
-  check-then-delete window.
+- **Concurrent runs on one scene are not rejected (Day 4
+  follow-up):** a second run's tool calls bypass the active-run guard
+  (they're agent calls) and are serialized only by the revision guard.
+  Documented in `docs/agent-runs.md` — reject second-run creation
+  with 409.
+- **Scene delete during an active run is not guard-blocked:** the run
+  already aborts quietly via `RunGoneException`.
 - **Undo/Redo UI is not wired yet:** the backend restore endpoint
   exists and undo/redo is feasible on it (see "Day 4"), but the
   editor buttons stay visibly DISABLED until the frontend wires them.
@@ -998,12 +917,8 @@ persistence guards.
 - **`reloadScene()` on a 409/stale event clears selection and dirty
   state** (established Day 2 pattern, accepted).
 - **Pre-run checkpoints bump the revision even when the run fails
-  immediately — FIXED for the Ollama-down case in the final audit:**
-  a run whose Ollama probe fails now ends FAILED with the revision
-  untouched (fresh scene stays 0). Residual gap: Ollama failing
-  between the probe and the first model call, or a missing model,
-  still bumps the revision via the checkpoint (see "Final audit —
-  backend fixes").
+  immediately:** a fresh scene goes 0→1 on an Ollama-down run.
+  Honest, but worth knowing when reading revisions.
 
 ## Commits (main `b9b8377`, from Day 1 main `63139fe`)
 

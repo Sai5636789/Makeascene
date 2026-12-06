@@ -1,9 +1,10 @@
-import { Component, effect, inject, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
+import { Component, effect, ElementRef, inject, OnDestroy, OnInit, signal, ViewChild } from '@angular/core';
 import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { HttpErrorResponse } from '@angular/common/http';
 import { ApiService } from '../../core/services/api.service';
 import { SceneStateService, TransformMode } from '../../core/services/scene-state.service';
 import { SceneSyncService } from '../../core/services/scene-sync.service';
+import { SceneExportService, sceneDownloadName } from '../../core/services/scene-export.service';
 import { RealtimeService } from '../../core/services/realtime.service';
 import { Scene } from '../../core/models/scene';
 import { ViewportComponent } from './viewport.component';
@@ -39,8 +40,8 @@ type RightTab = 'agent' | 'properties' | 'validation';
         <button type="button" class="tool-btn primary" (click)="save()" [disabled]="!state.scene() || state.saving()">
           {{ state.saving() ? 'Saving…' : 'Save' }}{{ state.dirty() ? ' ●' : '' }}
         </button>
-        <button type="button" class="tool-btn" disabled title="Undo is not available yet — arrives in a later milestone" aria-disabled="true">Undo</button>
-        <button type="button" class="tool-btn" disabled title="Redo is not available yet — arrives in a later milestone" aria-disabled="true">Redo</button>
+        <button type="button" class="tool-btn" (click)="undo()" [disabled]="!sync.canUndo() || realtime.agentRunActive()" [title]="undoTitle()" aria-label="Undo">↶ Undo</button>
+        <button type="button" class="tool-btn" (click)="redo()" [disabled]="!sync.canRedo() || realtime.agentRunActive()" [title]="redoTitle()" aria-label="Redo">↷ Redo</button>
         <span class="divider"></span>
         <div class="mode-group" role="group" aria-label="Transform mode">
           @for (mode of modes; track mode.value) {
@@ -49,7 +50,19 @@ type RightTab = 'agent' | 'properties' | 'validation';
               (click)="state.setTransformMode(mode.value)" [disabled]="realtime.agentRunActive()" [title]="mode.title">{{ mode.label }}</button>
           }
         </div>
-        <button type="button" class="tool-btn" disabled title="Export is not available yet — arrives in a later milestone" aria-disabled="true">Export</button>
+        <div class="export-wrap">
+          <button type="button" class="tool-btn" (click)="toggleExportMenu()" [disabled]="!state.scene()" [attr.aria-expanded]="exportMenuOpen()" aria-haspopup="menu" title="Export or import this scene">Export ▾</button>
+          @if (exportMenuOpen()) {
+            <div class="menu-overlay" (click)="closeExportMenu()"></div>
+            <div class="export-menu" role="menu">
+              <button type="button" class="export-item" role="menuitem" (click)="exportJson()">Scene JSON (.json)<small>Download the current scene document</small></button>
+              <button type="button" class="export-item" role="menuitem" (click)="triggerImport()">Import scene (.json)…<small>Replace this scene from a file (validated by the server)</small></button>
+              <button type="button" class="export-item" role="menuitem" (click)="exportPng()">Screenshot (.png)<small>Download the viewport as an image</small></button>
+              <button type="button" class="export-item" role="menuitem" (click)="exportGlb()" [disabled]="exportingGlb()">{{ exportingGlb() ? 'Exporting 3D model…' : '3D model (.glb)' }}<small>Download the scene as a glTF binary model</small></button>
+            </div>
+          }
+        </div>
+        <input #importInput type="file" accept=".json,application/json" hidden (change)="onImportFileSelected($event)">
         <span class="spacer"></span>
         <button type="button" class="tool-btn" (click)="viewport?.resetCamera()" title="Reset camera">Reset camera</button>
         <button type="button" class="tool-btn" (click)="viewport?.focusSelected()" [disabled]="!state.selectedId()" title="Focus on selected (F)">Focus (F)</button>
@@ -58,13 +71,13 @@ type RightTab = 'agent' | 'properties' | 'validation';
       @if (loadError()) {
         <div class="load-error" role="alert">
           {{ loadError() }}
-          <button type="button" (click)="reload()">Retry</button>
+          <button type="button" class="tool-btn" (click)="reload()">Retry</button>
         </div>
       }
       @if (state.saveError()) {
         <div class="load-error" role="alert">
           {{ state.saveError() }}
-          <button type="button" (click)="reload()">Reload scene from server</button>
+          <button type="button" class="tool-btn" (click)="reload()">Reload scene from server</button>
         </div>
       }
       @if (realtime.agentRunActive()) {
@@ -146,16 +159,24 @@ type RightTab = 'agent' | 'properties' | 'validation';
     .tool-btn.primary:hover:not(:disabled) { background: var(--sm-accent-hover); }
     .tool-btn.active { background: rgba(74, 144, 217, 0.25); border-color: var(--sm-accent); color: #bcd8f5; }
     .mode-group { display: flex; gap: 4px; }
+    .export-wrap { position: relative; }
+    .export-menu { position: absolute; top: 100%; right: 0; min-width: 230px; background: var(--sm-surface); border: 1px solid var(--sm-border); border-radius: 6px; padding: 4px; z-index: 50; }
+    .export-item { display: block; width: 100%; text-align: left; padding: 7px 10px; background: none; border: none; border-radius: 4px; color: var(--sm-text); font-size: 12px; cursor: pointer; }
+    .export-item:hover:not(:disabled) { background: var(--sm-surface-2); }
+    .export-item:disabled { opacity: 0.45; cursor: not-allowed; }
+    .export-item small { display: block; color: var(--sm-text-muted); font-size: 11px; }
+    .menu-overlay { position: fixed; inset: 0; z-index: 40; }
     .spacer { flex: 1; }
-    .load-error { display: flex; align-items: center; gap: 12px; background: rgba(217, 106, 95, 0.12); border-bottom: 1px solid rgba(217, 106, 95, 0.4); color: #f0a49c; padding: 8px 12px; font-size: 12px; }
-    .load-error button { padding: 4px 10px; background: var(--sm-surface-3); border: 1px solid var(--sm-border); border-radius: 4px; color: var(--sm-text); cursor: pointer; }
-    .toast { display: flex; align-items: center; gap: 12px; background: rgba(74, 144, 217, 0.12); border-bottom: 1px solid rgba(74, 144, 217, 0.4); color: #bcd8f5; padding: 8px 12px; font-size: 12px; }
+    .load-error,.lock-notice,.toast { display: flex; align-items: center; gap: 12px; padding: 8px 12px; font-size: 12px; }
+    .load-error { background: rgba(217, 106, 95, 0.12); border-bottom: 1px solid rgba(217, 106, 95, 0.4); color: #f0a49c; }
+    .toast { background: rgba(74, 144, 217, 0.12); border-bottom: 1px solid rgba(74, 144, 217, 0.4); color: #bcd8f5; }
     .toast.error { background: rgba(217, 106, 95, 0.12); border-bottom-color: rgba(217, 106, 95, 0.4); color: #f0a49c; }
-    .toast button { margin-left: auto; padding: 2px 8px; background: none; border: none; color: inherit; cursor: pointer; font-size: 12px; }
-    .lock-notice { display: flex; align-items: center; gap: 12px; background: rgba(217, 164, 65, 0.12); border-bottom: 1px solid rgba(217, 164, 65, 0.4); color: #e8c87a; padding: 8px 12px; font-size: 12px; }
+    .toast button { margin-left: auto; padding: 2px 8px; background: none; border: none; color: inherit; cursor: pointer; }
+    .lock-notice { background: rgba(217, 164, 65, 0.12); border-bottom: 1px solid rgba(217, 164, 65, 0.4); color: #e8c87a; }
     .editor-body { display: flex; flex: 1; min-height: 0; }
-    .left-panel { width: 248px; min-width: 180px; max-width: 420px; background: var(--sm-surface); border-right: 1px solid var(--sm-border); overflow-y: auto; display: flex; flex-direction: column; flex-shrink: 0; }
-    .right-panel { width: 300px; min-width: 220px; max-width: 480px; background: var(--sm-surface); border-left: 1px solid var(--sm-border); display: flex; flex-direction: column; flex-shrink: 0; }
+    .left-panel,.right-panel { background: var(--sm-surface); display: flex; flex-direction: column; flex-shrink: 0; }
+    .left-panel { width: 248px; min-width: 180px; max-width: 420px; border-right: 1px solid var(--sm-border); overflow-y: auto; }
+    .right-panel { width: 300px; min-width: 220px; max-width: 480px; border-left: 1px solid var(--sm-border); }
     .drag-divider { width: 4px; flex-shrink: 0; cursor: col-resize; background: transparent; }
     .drag-divider:hover { background: var(--sm-accent); }
     .viewport-area { flex: 1; min-width: 0; position: relative; }
@@ -175,10 +196,12 @@ type RightTab = 'agent' | 'properties' | 'validation';
 })
 export class EditorComponent implements OnInit, OnDestroy {
   @ViewChild('viewport') viewport?: ViewportComponent;
+  @ViewChild('importInput') importInput?: ElementRef<HTMLInputElement>;
 
   readonly api = inject(ApiService);
   readonly state = inject(SceneStateService);
   readonly sync = inject(SceneSyncService);
+  readonly exportService = inject(SceneExportService);
   readonly realtime = inject(RealtimeService);
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
@@ -188,6 +211,8 @@ export class EditorComponent implements OnInit, OnDestroy {
   readonly rightTab = signal<RightTab>('properties');
   readonly leftWidth = signal(248);
   readonly rightWidth = signal(300);
+  readonly exportMenuOpen = signal(false);
+  readonly exportingGlb = signal(false);
 
   readonly modes: { value: TransformMode; label: string; title: string }[] = [
     { value: 'select', label: 'Select', title: 'Select objects (click)' },
@@ -207,6 +232,21 @@ export class EditorComponent implements OnInit, OnDestroy {
   private readonly onKeyDown = (e: KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')) return;
+    if (e.key === 'Escape' && this.exportMenuOpen()) {
+      this.exportMenuOpen.set(false);
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'z' || e.key === 'Z')) {
+      e.preventDefault();
+      if (e.shiftKey) this.redo();
+      else this.undo();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'y' || e.key === 'Y')) {
+      e.preventDefault();
+      this.redo();
+      return;
+    }
     if ((e.key === 'Delete' || e.key === 'Backspace') && this.state.selectedId()) {
       e.preventDefault();
       this.deleteSelected();
@@ -247,6 +287,7 @@ export class EditorComponent implements OnInit, OnDestroy {
   ngOnDestroy(): void {
     window.removeEventListener('keydown', this.onKeyDown);
     this.realtime.disconnect();
+    this.sync.clearHistory();
     this.state.clear();
   }
 
@@ -262,6 +303,8 @@ export class EditorComponent implements OnInit, OnDestroy {
         this.state.loadScene(scene);
         this.prevObjectIds = new Set(scene.objects.map((o) => o.id));
         this.viewport?.syncScene(scene);
+        // Seed the undo/redo stacks from the server's version list.
+        void this.sync.initHistory();
         // Live events that arrived before the scene loaded are reconciled
         // here (a newer revision triggers one authoritative reload).
         this.realtime.afterSceneLoaded();
@@ -316,6 +359,106 @@ export class EditorComponent implements OnInit, OnDestroy {
     // Server delete (DELETE .../objects with expectedRevision), not a
     // local-only removal — the object must disappear for everyone.
     void this.sync.deleteObject(id);
+  }
+
+  // --- Undo / redo (restore-based; see SceneSyncService) ---
+
+  undo(): void {
+    if (this.realtime.agentRunActive()) {
+      this.sync.showToast('Agent run in progress — undo is paused until it finishes.', 'error');
+      return;
+    }
+    void this.sync.undo();
+  }
+
+  redo(): void {
+    if (this.realtime.agentRunActive()) {
+      this.sync.showToast('Agent run in progress — redo is paused until it finishes.', 'error');
+      return;
+    }
+    void this.sync.redo();
+  }
+
+  undoTitle(): string {
+    if (this.realtime.agentRunActive()) return 'Undo is unavailable while an agent run is active';
+    if (this.sync.historyBusy()) return 'Undo in progress…';
+    if (!this.sync.canUndo()) return this.sync.historyReady() ? 'Nothing to undo' : 'Loading history…';
+    return 'Undo the last change (Ctrl+Z)';
+  }
+
+  redoTitle(): string {
+    if (this.realtime.agentRunActive()) return 'Redo is unavailable while an agent run is active';
+    if (this.sync.historyBusy()) return 'Redo in progress…';
+    if (!this.sync.canRedo()) return this.sync.historyReady() ? 'Nothing to redo' : 'Loading history…';
+    return 'Redo the undone change (Ctrl+Shift+Z)';
+  }
+
+  // --- Export / import ---
+
+  toggleExportMenu(): void {
+    this.exportMenuOpen.update((open) => !open);
+  }
+
+  closeExportMenu(): void {
+    this.exportMenuOpen.set(false);
+  }
+
+  exportJson(): void {
+    const scene = this.state.scene();
+    this.closeExportMenu();
+    if (!scene) return;
+    this.exportService.exportSceneJson(scene);
+    this.sync.showToast(`Downloaded ${sceneDownloadName(scene, 'json')}.`);
+  }
+
+  triggerImport(): void {
+    this.closeExportMenu();
+    this.importInput?.nativeElement.click();
+  }
+
+  async onImportFileSelected(event: Event): Promise<void> {
+    const input = event.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      const imported = await this.exportService.importSceneFile(file);
+      this.sync.showToast(`Imported ${file.name} — revision ${imported.revision}.`);
+    } catch (err) {
+      this.sync.showToast(err instanceof Error ? err.message : 'Could not import the file.', 'error');
+    }
+  }
+
+  exportPng(): void {
+    this.closeExportMenu();
+    const scene = this.state.scene();
+    if (!scene) return;
+    const dataUrl = this.viewport?.captureScreenshot() ?? null;
+    if (!dataUrl) {
+      this.sync.showToast('Screenshot is unavailable — the 3D viewport is not rendering.', 'error');
+      return;
+    }
+    this.exportService.downloadDataUrl(dataUrl, sceneDownloadName(scene, 'png'));
+    this.sync.showToast(`Downloaded ${sceneDownloadName(scene, 'png')}.`);
+  }
+
+  async exportGlb(): Promise<void> {
+    this.closeExportMenu();
+    const scene = this.state.scene();
+    if (!scene || this.exportingGlb()) return;
+    this.exportingGlb.set(true);
+    try {
+      const blob = await (this.viewport?.exportGlb() ?? Promise.reject(new Error('The 3D viewport is not ready.')));
+      this.exportService.downloadBlob(blob, sceneDownloadName(scene, 'glb'));
+      this.sync.showToast(`Downloaded ${sceneDownloadName(scene, 'glb')}.`);
+    } catch (err) {
+      this.sync.showToast(
+        err instanceof Error ? `3D model export failed — ${err.message}` : '3D model export failed.',
+        'error',
+      );
+    } finally {
+      this.exportingGlb.set(false);
+    }
   }
 
   startResize(event: PointerEvent, side: 'left' | 'right'): void {

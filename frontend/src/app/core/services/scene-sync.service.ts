@@ -1,9 +1,10 @@
-import { inject, Injectable, signal } from '@angular/core';
+import { computed, inject, Injectable, signal } from '@angular/core';
 import { HttpErrorResponse } from '@angular/common/http';
 import { firstValueFrom } from 'rxjs';
 import {
   ApiService,
   RoomRequest,
+  SceneVersionMeta,
   ServerValidationResult,
 } from './api.service';
 import { createObjectId, newAssetObject, SceneStateService } from './scene-state.service';
@@ -41,25 +42,72 @@ export class SceneSyncService {
   private readonly toastSignal = signal<Toast | null>(null);
   readonly toast = this.toastSignal.asReadonly();
 
+  /**
+   * Undo/redo history, implemented entirely through the version-restore
+   * endpoint (see docs/api-contracts.md "Undo / Redo"): undo restores
+   * the previous version, redo restores the version that was undone
+   * from. Versions are addressed by id, never by revision number —
+   * every restore creates a NEW revision, so the stack is the only
+   * thing that knows which version "redo" means.
+   *
+   * - `historyPast`: version ids of states before the current one,
+   *   oldest first; the last entry is the undo target.
+   * - `historyFuture`: version ids undone from, oldest first; the last
+   *   entry is the redo target.
+   * - `currentVersionId`: the version id of the current revision, as
+   *   last seen from GET .../versions (null until the first list).
+   */
+  private readonly historyPastSignal = signal<string[]>([]);
+  private readonly historyFutureSignal = signal<string[]>([]);
+  private readonly historyBusySignal = signal(false);
+  private readonly historyReadySignal = signal(false);
+  readonly historyPast = this.historyPastSignal.asReadonly();
+  readonly historyFuture = this.historyFutureSignal.asReadonly();
+  readonly historyBusy = this.historyBusySignal.asReadonly();
+  readonly historyReady = this.historyReadySignal.asReadonly();
+  readonly canUndo = computed(() => this.historyPastSignal().length > 0 && !this.historyBusySignal());
+  readonly canRedo = computed(() => this.historyFutureSignal().length > 0 && !this.historyBusySignal());
+  private currentVersionId: string | null = null;
+  /**
+   * Set while an undo/redo restore is in flight: the backend broadcasts
+   * VERSION_RESTORED for our own restore, and the realtime service
+   * answers it with a reload + history reseed — which would wipe the
+   * just-updated stacks. The reseed is skipped once while this is set.
+   * Cleared on consume, on restore failure, or after a timeout (so a
+   * missed event cannot suppress reseeds forever).
+   */
+  private suppressNextReseed = false;
+  private suppressReseedTimer: ReturnType<typeof setTimeout> | null = null;
+
   private projectId = '';
   private sceneId = '';
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   /**
    * Serial mutation queue: scene mutations (add/patch/delete/duplicate,
-   * room, save) run strictly one at a time, each reading the current
-   * revision only when it starts. Without this, two mutations fired in
+   * room, save, undo/redo) run strictly one at a time, each reading the
+   * current revision only when it starts. Without this, two mutations fired in
    * the same tick — e.g. a properties-panel change event on blur racing
    * a Duplicate click — both carried the same expectedRevision; one won
    * and the other got a 409, or a 500 when both passed the stale check
    * and collided on the scene_versions unique key. Reads (reloadScene)
    * stay outside the queue so a 409 handler running inside a queued
    * mutation cannot deadlock waiting on itself.
+   *
+   * After a successful 'edit' mutation, the history is updated: the
+   * version the edit started from becomes undoable and any redo stack
+   * is cleared (a new edit orphans the undone-from states). Undo/redo
+   * restores pass 'skip' — they manage the stacks themselves.
    */
   private mutationQueue: Promise<unknown> = Promise.resolve();
 
-  private enqueue<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.mutationQueue.then(work, work);
+  private enqueue<T>(work: () => Promise<T>, history: 'edit' | 'skip' = 'edit'): Promise<T> {
+    const wrapped = async (): Promise<T> => {
+      const result = await work();
+      if (history === 'edit') await this.recordEdit();
+      return result;
+    };
+    const run = this.mutationQueue.then(wrapped, wrapped);
     this.mutationQueue = run.then(
       () => undefined,
       () => undefined,
@@ -70,11 +118,17 @@ export class SceneSyncService {
   setContext(projectId: string, sceneId: string): void {
     this.projectId = projectId;
     this.sceneId = sceneId;
+    this.clearHistory();
   }
 
   /** Project the sync context belongs to (used for the realtime subscription). */
   getProjectId(): string {
     return this.projectId;
+  }
+
+  /** Scene the sync context belongs to (used by the export service). */
+  getSceneId(): string {
+    return this.sceneId;
   }
 
   showToast(message: string, kind: 'info' | 'error' = 'info'): void {
@@ -93,6 +147,181 @@ export class SceneSyncService {
     if (!this.projectId || !this.sceneId) return;
     const scene = await firstValueFrom(this.api.getScene(this.projectId, this.sceneId));
     this.state.loadScene(scene);
+  }
+
+  /**
+   * Reload the authoritative scene AND rebuild the undo/redo stacks
+   * from the server's version list. Used when the scene changed outside
+   * this client (live event, 409 reload): the stacks must reflect the
+   * new history, and any redo stack is orphaned by the outside change.
+   * A reload triggered by our own undo/redo restore (VERSION_RESTORED
+   * echo) skips the reseed once, so the stacks the restore just
+   * updated are not wiped.
+   */
+  async reloadSceneAndReseedHistory(): Promise<void> {
+    await this.reloadScene();
+    if (this.suppressNextReseed) {
+      this.clearSuppressReseed();
+      return;
+    }
+    await this.reseedHistory();
+  }
+
+  /**
+   * Seed (or re-seed) the undo/redo stacks from GET .../versions
+   * (newest first): the current version is the newest row, every older
+   * row is undoable, and there is nothing to redo. Best-effort: a
+   * failed list leaves the previous stacks alone and marks history not
+   * ready, so the buttons stay disabled rather than guessing.
+   */
+  async initHistory(): Promise<void> {
+    await this.reseedHistory();
+  }
+
+  async reseedHistory(): Promise<void> {
+    if (!this.sceneId) return;
+    let versions: SceneVersionMeta[];
+    try {
+      versions = await firstValueFrom(this.api.listVersions(this.sceneId));
+    } catch {
+      this.historyReadySignal.set(false);
+      return;
+    }
+    if (versions.length === 0) {
+      this.currentVersionId = null;
+      this.historyPastSignal.set([]);
+      this.historyFutureSignal.set([]);
+      this.historyReadySignal.set(true);
+      return;
+    }
+    this.currentVersionId = versions[0].id;
+    // Past: all rows older than the current one, oldest first.
+    this.historyPastSignal.set(versions.slice(1).map((v) => v.id).reverse());
+    this.historyFutureSignal.set([]);
+    this.historyReadySignal.set(true);
+  }
+
+  /** Drop the history stacks (scene change / editor teardown). */
+  clearHistory(): void {
+    this.currentVersionId = null;
+    this.historyPastSignal.set([]);
+    this.historyFutureSignal.set([]);
+    this.historyBusySignal.set(false);
+    this.historyReadySignal.set(false);
+    this.clearSuppressReseed();
+  }
+
+  /**
+   * A remote edit moved the revision without going through the local
+   * mutation queue (live event from another tab, agent checkpoint), so
+   * the current-version pointer is stale. Re-seed from the server list;
+   * the redo stack is orphaned by the outside change. Best-effort and
+   * never throws — the caller fires this without awaiting it.
+   */
+  async noteRemoteRevision(): Promise<void> {
+    if (this.suppressNextReseed) return;
+    try {
+      await this.reseedHistory();
+    } catch {
+      // History stays as it was; undo/redo still address real version ids.
+    }
+  }
+
+  /** Undo: restore the previous version (the top of the past stack). */
+  async undo(): Promise<void> {
+    if (!this.canUndo() || !this.sceneId) return;
+    return this.enqueue(() => this.doRestore('undo'), 'skip');
+  }
+
+  /** Redo: restore the version that was undone from (top of the future stack). */
+  async redo(): Promise<void> {
+    if (!this.canRedo() || !this.sceneId) return;
+    return this.enqueue(() => this.doRestore('redo'), 'skip');
+  }
+
+  private async doRestore(direction: 'undo' | 'redo'): Promise<void> {
+    const stack = direction === 'undo' ? this.historyPastSignal() : this.historyFutureSignal();
+    const target = stack[stack.length - 1];
+    if (!target) return;
+    // Pop optimistically; pushed back if the restore fails.
+    if (direction === 'undo') this.historyPastSignal.update((past) => past.slice(0, -1));
+    else this.historyFutureSignal.update((future) => future.slice(0, -1));
+    const currentId = this.currentVersionId;
+    this.historyBusySignal.set(true);
+    this.suppressNextReseed = true;
+    this.armSuppressReseedTimeout();
+    try {
+      const restored = await firstValueFrom(
+        this.api.restoreVersion(this.sceneId, target, this.state.revision()),
+      );
+      // The version we restored FROM becomes the redo (undo) / undo (redo) target.
+      if (currentId) {
+        if (direction === 'undo') this.historyFutureSignal.update((future) => [...future, currentId]);
+        else this.historyPastSignal.update((past) => [...past, currentId]);
+      }
+      this.state.loadScene(restored);
+      this.currentVersionId = null;
+      await this.refreshCurrentVersionId();
+      this.showToast(direction === 'undo' ? 'Undid the last change.' : 'Redid the change.');
+    } catch (err) {
+      this.clearSuppressReseed();
+      // Restore the popped target: the stack is unchanged by a failed restore.
+      if (direction === 'undo') this.historyPastSignal.update((past) => [...past, target]);
+      else this.historyFutureSignal.update((future) => [...future, target]);
+      if (await this.handleConflict(err)) return;
+      this.showToast(this.describeError(err, direction === 'undo' ? 'Could not undo.' : 'Could not redo.'), 'error');
+    } finally {
+      this.historyBusySignal.set(false);
+    }
+  }
+
+  /**
+   * After a queued 'edit' mutation: if the server's newest version id
+   * moved, the edit created a new version — the version it started
+   * from becomes undoable and any redo stack is cleared. If the newest
+   * id did not move (the mutation failed or wrote nothing), the stacks
+   * are untouched. Never throws: history must not break a mutation
+   * that already succeeded.
+   */
+  private async recordEdit(): Promise<void> {
+    if (!this.sceneId) return;
+    const before = this.currentVersionId;
+    await this.refreshCurrentVersionId();
+    if (this.currentVersionId && this.currentVersionId !== before) {
+      if (before) this.historyPastSignal.update((past) => [...past, before]);
+      this.historyFutureSignal.set([]);
+    }
+  }
+
+  /** Refresh currentVersionId from the newest row of GET .../versions. Never throws. */
+  private async refreshCurrentVersionId(): Promise<void> {
+    if (!this.sceneId) return;
+    try {
+      const versions = await firstValueFrom(this.api.listVersions(this.sceneId));
+      if (versions.length > 0) this.currentVersionId = versions[0].id;
+    } catch {
+      // Leave currentVersionId as it was; the next recordEdit retries.
+    }
+  }
+
+  private armSuppressReseedTimeout(): void {
+    this.clearSuppressReseedTimer();
+    this.suppressReseedTimer = setTimeout(() => {
+      this.suppressNextReseed = false;
+      this.suppressReseedTimer = null;
+    }, 20000);
+  }
+
+  private clearSuppressReseed(): void {
+    this.suppressNextReseed = false;
+    this.clearSuppressReseedTimer();
+  }
+
+  private clearSuppressReseedTimer(): void {
+    if (this.suppressReseedTimer) {
+      clearTimeout(this.suppressReseedTimer);
+      this.suppressReseedTimer = null;
+    }
   }
 
   /**
@@ -410,7 +639,7 @@ export class SceneSyncService {
       this.showToast(rejection, 'error');
       return true;
     }
-    await this.reloadScene();
+    await this.reloadSceneAndReseedHistory();
     this.showToast(STALE_TOAST, 'error');
     return true;
   }

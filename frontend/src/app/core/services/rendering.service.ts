@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { TransformControls } from 'three/addons/controls/TransformControls.js';
 import { GeometryType, Scene, SceneDimensions, SceneObject, Vec3 } from '../models/scene';
 import { buildAssetGroup } from '../assets/asset-builders';
+import { exportSceneToGlb } from '../utils/gltf-export';
 import { degToRad, radToDeg } from '../utils/transform-math';
 
 export interface RenderingCallbacks {
@@ -381,6 +382,33 @@ export class RenderingService {
     this.camera.position.set(6, 5, 8);
     this.orbit.target.set(0, 0.5, 0);
     this.orbit.update();
+  }
+
+  /**
+   * Capture the viewport as a PNG data URL. The renderer is created
+   * without preserveDrawingBuffer, so the buffer is only valid in the
+   * same task as a render — render synchronously here, then read the
+   * canvas before the browser composites (and clears) it. Returns null
+   * when WebGL is not running.
+   */
+  capturePng(): string | null {
+    if (!this.renderer || !this.scene || !this.camera) return null;
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL('image/png');
+  }
+
+  /**
+   * Export the scene's objects as a binary GLB. A throwaway scene holds
+   * clones of the object roots only — the grid, lights and gizmo helper
+   * of the live scene are not scene content and are left out. The
+   * clones share geometry/material with the live objects, so nothing is
+   * disposed here (disposing would break the live scene).
+   */
+  async exportGlb(): Promise<Blob> {
+    if (!this.scene) throw new Error('No scene is loaded — cannot export a 3D model.');
+    const exportRoot = new THREE.Scene();
+    for (const root of this.objects.values()) exportRoot.add(root.clone());
+    return exportSceneToGlb(exportRoot);
   }
 
   focusSelected(): void {
