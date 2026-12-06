@@ -587,141 +587,6 @@ server (:4200). **Console errors: 0. Page errors: 0. Failed requests:
   command line and kills it — use a self-excluding pattern
   (`spring-boot:ru[n]`) or kill by PID.
 
-## Research harness + performance (Worker D — local only, not merged)
-
-Branch `feature/research-harness-perf` (from `a4bf121`), local only — no
-GitHub push. Backend **86/86**, frontend **135/135** (was 133; +2
-reconnect-recovery tests, see below).
-
-### A-vs-B research evaluation harness (`benchmarks/`, `docs/research-evaluation.md`)
-
-- `benchmarks/run_evaluation.py` (stdlib-only Python 3): compares
-  **A — direct LLM scene JSON** (one Ollama chat call emitting a full
-  scene document, PUT + scored by the backend's own `validate_layout`)
-  against **B — MCP agentic** (the Day 3 orchestrator via
-  `POST .../agent-runs`, metrics from the run row, tool calls, persisted
-  scene, final validation). Same model (default `qwen2.5:7b`), same live
-  catalog, same constraints (meters/radians, room bounds, revision
-  discipline). The 5 Day 3 prompts are the prompt set
-  (`benchmarks/prompts.json`); p3/p5 edit the p1 living room, p4 starts
-  from a deliberately colliding scene. Metrics per prompt per approach:
-  created objects, invalid asset refs, collisions, boundary violations,
-  unsupported placements, warnings, success (1 only if finished AND
-  final validation VALID), duration, tool calls, corrections.
-  Fixed 17-column CSV + JSON under `benchmarks/results/`.
-- Modes: `dry-run` (no network, canned fixtures), `stub` (deterministic
-  scripted stand-in for the model; B replays the orchestrator's MCP tool
-  sequence over the real `/mcp` endpoint), `live` (real Ollama +
-  backend). **Live execution is PENDING** — Ollama is absent in this VM,
-  so `live` preflights Ollama and, when unreachable, writes all rows
-  `PENDING` with the reason and exits 2; no numbers are fabricated.
-  Verified: `live` with Ollama down → exit 2, 2 PENDING rows for p1.
-- **Stub verified against the live backend** (2026-11-30): 10/10 rows
-  `COMPLETED`, final validation `VALID` on all 10, 0 collisions / 0
-  boundary violations / 0 invalid asset refs; stub-A 504–1,198 ms per
-  prompt, stub-B 788–2,627 ms with 5–13 tool calls. Results:
-  `benchmarks/results/eval-stub-verify.csv` (+ `.json`). These are
-  harness smoke-test numbers (`model="stub (no live model)"`), not
-  model results — the stub scenes are valid by construction.
-- The stub run caught and fixed three real harness bugs (not app bugs):
-  full-document PUT lives on the project-scoped route
-  (`/api/v1/projects/{id}/scenes/{id}` — PUT on `/api/v1/scenes/{id}`
-  is a 500 "method not supported"); the MCP `notifications/initialized`
-  must be sent with NO id (with an id the server 400s); `/mcp`
-  `tools/call` returns SSE (`text/event-stream`, one `data:` line, stream
-  left open) — the harness now reads the first `data:` frame and closes
-  the connection instead of reading to EOF. Also found while debugging:
-  `GET /api/v1/scenes/{id}` returns a wrapper (`state` holds the
-  document) and the scene JSON Schema requires `sceneId` + `units`
-  (the harness injects both on PUT).
-
-### Performance observations (measured 2026-11-30 on this VM — not Sai's Mac)
-
-Hardware: 4 vCPU (1.5 shared), ~8 GB RAM VM; Postgres/Redis local on
-`::1`; backend `./mvnw spring-boot:run`. These numbers describe this VM
-only — headless SwiftShader rendering is not representative of the Mac,
-and no render-load measurement was taken this session (see below).
-
-- **Backend full suite: 86/86, 0 failures, wall 124,098 ms (~2m 04s)**
-  (`./mvnw test`, this branch).
-- **Frontend suite: 135/135, 14 files, wall 35,316 ms** (vitest, this
-  branch, `node_modules` symlinked from the main workdir — the worktree
-  has no `node_modules` of its own, it is untracked).
-- **Frontend production build: exit 0, wall 92,127 ms** (bundle
-  generation 71.96 s), **no budget warnings**. Initial total 440.83 kB
-  raw / 110.07 kB transferred; lazy editor chunk (Three.js) 736.50 kB
-  raw / 152.63 kB; main 349.79 kB / 93.09 kB; styles 56.45 kB / 5.64 kB.
-- **Scene save latency, live backend** (10-object living room, 5/3
-  samples each, this VM): full-document PUT median **97 ms**
-  [70, 80, 97, 116, 190]; object PATCH median **97 ms**
-  [95, 96, 97, 140, 196]; POST validate median **202 ms**
-  [115, 202, 289]; POST create-room median **218 ms** [191, 218, 299].
-  (Side observation: moving the sofa into the coffee table mid-script
-  correctly produced `INVALID` with a 0.450 m collision + suggestion —
-  the validator caught the script's own bad move.)
-- **Rendering — verified in code, not re-measured live:** `RenderingService`
-  disposes correctly on delete — `removeObject()` traverses the object
-  (Mesh or asset Group) and calls `geometry.dispose()` +
-  `material.dispose()` per mesh, and `dispose()` removes every object
-  that way plus disposes gizmo/orbit/renderer and the selection box;
-  `loadScene()` removes (and therefore disposes) all objects before
-  rebuilding. **No geometry/material reuse:** every `addObject` builds
-  fresh geometries/materials (`createGeometry` per primitive,
-  `buildAssetGroup` per asset — a second sofa allocates a second set of
-  geometries); `updateObject` reuses the existing mesh/material in place
-  (mutates color/metalness/roughness, never reallocates). Reuse was NOT
-  added: sharing geometries across objects would make per-object dispose
-  unsafe, and the leak it would fix is unmeasured — object counts here
-  are small (see below). Trivial gap fixed: `removeObject` now also
-  deletes the mesh's entry from `originalEmissive` (uuid-keyed highlight
-  map), which previously kept one entry per removed object forever.
-  Incremental updates hold: `syncScene()` keeps a per-object JSON
-  signature and only calls `updateObject()` for changed objects; the
-  realtime service applies remote events incrementally at revision
-  local+1 and never rebuilds the scene per event.
-- **Object counts:** the viewport was verified live in Days 2–4 at 7
-  (demo scene) to ~10 objects (furnished 6×5 room, VALID); no stress
-  test beyond that was run this session, and no FPS/frame-time numbers
-  were taken — headless SwiftShader timings would not represent the Mac
-  anyway. A render-load check (e.g. 30/50/100 objects, frame time in a
-  real browser on the Mac) is a remaining gap, not a claim.
-- **Persist-on-meaningful-edits — verified in code** (live drag evidence
-  is Day 2's: 1 PATCH per whole drag): `onTransform` (gizmo
-  `objectChange`, i.e. every mousemove) only applies the transform
-  locally via `state.applyTransform`; `onTransformEnd` (gizmo
-  `dragging-changed` → false, i.e. mouse-up) calls
-  `sync.persistTransform` once through the serial mutation queue
-  (one PATCH with the current `expectedRevision`); a drag ending after
-  an agent run starts is deliberately left locally dirty, not persisted.
-  No per-mousemove persists exist on any path (properties-panel
-  color/sliders preview locally on `input`, persist on `change`; the
-  panel skips persists when the value is unchanged).
-
-### Test-gap coverage (this worker)
-
-- **Closed — WS reconnection recovery** (`realtime.service.spec.ts`,
-  +2 tests, frontend 133 → 135): the suite already covered reconnect
-  *configuration* (exponential backoff 1 s → 30 s cap, 10 s heartbeats,
-  JWT CONNECT header, real-STOMP CONNECT/subscribe/MESSAGE) and the
-  *state* on close (`reconnecting`), but never a reconnect itself. New:
-  close → reconnect → all 3 topics re-subscribed and an
-  `OBJECT_UPDATED` at local+1 applies incrementally with no REST reload;
-  an `eventId` seen before the disconnect is still deduped after the
-  reconnect (no double-apply).
-- **Audited, no gap:** backend scene creation/mutation/revision-conflict
-  coverage is already complete — create/get/save rev 0→1 + version rows,
-  stale 409 (service + HTTP, structured with `currentRevision`), invalid
-  400s, full object lifecycle, concurrent same-revision mutations →
-  exactly one success + one 409 (never 500). No new backend tests added;
-  nothing duplicated.
-- **Remaining gaps (not faked):** render-load stress (object counts /
-  frame time beyond ~10 objects, real browser on the Mac); disposal of
-  removed objects has no unit test (needs WebGL — the rendering spec
-  only covers static geometry math); live-model behaviour of all 5
-  prompts (Ollama absent — see above). Concurrent-run rejection,
-  pre-run checkpoint, templates/import, undo/redo/export UI belong to
-  other Day 5 workers and were not touched.
-
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
 - **Backend boots and serves** (port 8080): `GET /api/v1/health` →
@@ -945,17 +810,14 @@ regression test, full suite re-run on merged Day 4 main 2026-11-30.)
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 | `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
 
-Frontend `cd frontend && npm test -- --watch=false` — **Tests: 135
+Frontend `cd frontend && npm test -- --watch=false` — **Tests: 133
 passed, 0 failed (14 files).** Build passes (`npm run build`) with no
 budget warnings.
 New in Day 4: realtime service (STOMP connect/subscribe/dedup/
 revision-mismatch reload/incremental apply), scene-sync mutation
 serialization (concurrent transform+duplicate run sequentially,
 save waits behind a queued mutation), panel guard tests, property
-persistence guards. New in the research-harness work (Worker D):
-realtime reconnect recovery — re-subscribe on reconnect + incremental
-apply after recovery, and dedupe surviving a disconnect (+2 tests,
-133 → 135).
+persistence guards.
 
 ## Bugs found and fixed during Day 2 verification
 
@@ -1035,9 +897,7 @@ apply after recovery, and dedupe surviving a disconnect (+2 tests,
   "Day 3"). No live-model round-trip has run here yet — Ollama is
   still absent in this VM, so the model behavior is covered by
   stubbed-LLM tests only and all 5 verification prompts are
-  UNVERIFIED. The A-vs-B harness for running them is built
-  (`benchmarks/run_evaluation.py`, `docs/research-evaluation.md`) with
-  `live` execution PENDING; `stub` + `dry-run` verified. Assets: no file upload yet. WebSocket: business events
+  UNVERIFIED. Assets: no file upload yet. WebSocket: business events
   are live as of Day 4 (see "Day 4"); multi-instance Redis fan-out
   is still unverified.
 - **Day 3 toast nit — FIXED in Day 4:** the panel now toasts "Scene
