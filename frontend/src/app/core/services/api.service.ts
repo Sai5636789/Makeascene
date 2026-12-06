@@ -335,18 +335,20 @@ export class ApiService {
   }
 
   /**
-   * POST /api/v1/scenes/:sceneId/import — imports a scene document
-   * (the file's parsed JSON as the request body). The backend validates
-   * the document against the scene schema and the spatial rules: 200
-   * with the imported scene (new revision) on success, 400 with a
-   * clear error message on invalid files. The response is unwrapped
-   * tolerantly: a SceneResponse envelope ({state}) or a bare scene
-   * document are both accepted, since the import endpoint is being
-   * built in parallel and its exact envelope is not yet frozen.
+   * POST /api/v1/scenes/:sceneId/import?expectedRevision={n} — replaces
+   * the scene's content with an imported scene document, after the
+   * backend validates it twice (JSON schema first, then spatial).
+   * The body IS the complete scene document, exactly as an export
+   * produces; expectedRevision is a REQUIRED query parameter, never in
+   * the body (the schema forbids extra fields). The document's own
+   * sceneId/name/revision are ignored and forced to the target scene.
+   * Success → 200 SceneResponse (revision +1); schema or spatial
+   * failure → 400 with a message naming the check; stale → 409
+   * STALE_REVISION; active agent run → 409 ACTIVE_AGENT_RUN.
    */
-  importScene(sceneId: string, document: unknown): Observable<Scene> {
+  importScene(sceneId: string, document: unknown, expectedRevision: number): Observable<Scene> {
     return this.http
-      .post<unknown>(`/api/v1/scenes/${sceneId}/import`, document)
+      .post<unknown>(`/api/v1/scenes/${sceneId}/import?expectedRevision=${expectedRevision}`, document)
       .pipe(map((body) => sceneFromImportResponse(body)), catchError((e) => this.fail(e)));
   }
 

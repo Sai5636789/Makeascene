@@ -64,6 +64,8 @@ See `.env.example` for all vars.
 - Projects: `GET/POST /api/v1/projects`, `GET/PUT/DELETE /api/v1/projects/{id}` (owner only)
 - Scenes: `GET/POST /api/v1/projects/{projectId}/scenes`, `GET/PUT/DELETE .../scenes/{sceneId}` — PUT takes the full scene document; revision starts at 0, +1 per save, stale revision → 409, invalid document → 400
 - Assets: `GET/POST /api/v1/projects/{projectId}/assets` (metadata rows only; no file upload yet)
+- Templates: `GET /api/v1/templates` — the three built-in template scenes (living room, office, bedroom) in the demo user's "Templates" project; open one with `GET /api/v1/scenes/{sceneId}` and edit it like any scene
+- Scene import: `POST /api/v1/scenes/{sceneId}/import?expectedRevision={n}` — body is a complete scene document (same schema as an export); validated against the JSON schema and the spatial validator, rejected with 400 naming the failed check; `expectedRevision` is a query parameter because the body is the document itself (see `docs/api-contracts.md`)
 - Agent: `POST /api/v1/agent/chat` — 503 while Ollama is unreachable;
   agent runs: `POST /api/v1/scenes/{sceneId}/agent-runs` (202, async),
   `GET /api/v1/agent-runs/{runId}`, `POST .../cancel`,

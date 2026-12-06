@@ -115,6 +115,17 @@ export class SceneSyncService {
     return run;
   }
 
+  /**
+   * Run one-off async work through the serial mutation queue (same
+   * revision discipline and history bookkeeping as the built-in
+   * mutations). Used by the export service's scene import: the import
+   * carries expectedRevision, so it must not race an in-flight edit.
+   * The work reads the current revision only when it starts.
+   */
+  runMutation<T>(work: () => Promise<T>): Promise<T> {
+    return this.enqueue(work, 'edit');
+  }
+
   setContext(projectId: string, sceneId: string): void {
     this.projectId = projectId;
     this.sceneId = sceneId;

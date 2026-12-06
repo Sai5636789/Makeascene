@@ -59,12 +59,18 @@ export class SceneExportService {
 
   /**
    * Import a .json scene file: parse it, then POST it to the backend's
-   * validated import endpoint. Returns the imported scene (loaded into
-   * local state) on success. Throws an Error with a plain message on
-   * every failure — malformed JSON, a wrong shape, a 400 from the
-   * backend's validation, or a 404 when the import endpoint is not
-   * available on this backend yet. Nothing is applied locally on
-   * failure: the current scene is untouched.
+   * validated import endpoint with the current revision as the
+   * `?expectedRevision=` query parameter (never in the body — the body
+   * IS the document and the schema forbids extra fields). The POST runs
+   * through the serial mutation queue so it cannot race an in-flight
+   * edit, and the undo/redo history is updated from the new version
+   * row like any other edit. Returns the imported scene (loaded into
+   * local state — the authoritative server response) on success.
+   * Throws an Error with a plain message on every failure — malformed
+   * JSON, a wrong shape, a 400 from the backend's validation (the
+   * server's message verbatim), a stale 409, or an active-run 409.
+   * Nothing is applied locally on failure: the current scene is
+   * untouched.
    */
   async importSceneFile(file: File): Promise<Scene> {
     const sceneId = this.sync.getSceneId();
@@ -89,7 +95,9 @@ export class SceneExportService {
       throw new Error(`${file.name} is not a scene document ("objects" must be an array) — nothing was imported.`);
     }
     try {
-      const imported = await firstValueFrom(this.api.importScene(sceneId, document));
+      const imported = await this.sync.runMutation(() =>
+        firstValueFrom(this.api.importScene(sceneId, document, this.state.revision())),
+      );
       this.state.loadScene(imported);
       return imported;
     } catch (err) {
@@ -97,21 +105,23 @@ export class SceneExportService {
     }
   }
 
-  /** Plain-language error for an import failure, from the server when it has one. */
+  /**
+   * Plain-language error for an import failure. The server's own
+   * message is shown verbatim for 400 (validation) and 409 (stale
+   * revision / active agent run) — it names the failed check and, for
+   * a stale revision, the current revision.
+   */
   private importErrorMessage(err: unknown, filename: string): string {
     if (err instanceof HttpErrorResponse) {
-      if (err.status === 404) {
-        return (
-          `Scene import is not available on this backend yet — ` +
-          `POST /api/v1/scenes/{id}/import returned 404. Nothing was imported.`
-        );
-      }
       const message = (err.error as { message?: unknown } | null)?.message;
-      if (typeof message === 'string' && message) {
-        return `Import rejected: ${message} Nothing was imported.`;
+      if ((err.status === 400 || err.status === 409) && typeof message === 'string' && message) {
+        return message;
       }
       if (err.status === 400) {
         return `Import rejected: the file failed validation. Nothing was imported.`;
+      }
+      if (err.status === 404) {
+        return `Import failed — the scene was not found on the server. Nothing was imported.`;
       }
       if (err.status === 0) {
         return `Import failed — cannot reach the backend at localhost:8080. Nothing was imported.`;

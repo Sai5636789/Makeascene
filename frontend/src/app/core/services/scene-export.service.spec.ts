@@ -20,8 +20,9 @@ function setup() {
   TestBed.configureTestingModule({
     providers: [
       { provide: ApiService, useValue: api },
-      // The export service only needs the sync service's scene id.
-      { provide: SceneSyncService, useValue: { getSceneId: () => scene.sceneId, showToast: vi.fn() } },
+      // The export service only needs the sync service's scene id and
+      // its mutation queue (import runs through it like any other edit).
+      { provide: SceneSyncService, useValue: { getSceneId: () => scene.sceneId, showToast: vi.fn(), runMutation: (work: () => Promise<unknown>) => work() } },
     ],
   });
   const state = TestBed.inject(SceneStateService);
@@ -74,13 +75,13 @@ describe('SceneExportService', () => {
     appendSpy.mockRestore();
   });
 
-  it('importSceneFile posts the parsed document and loads the returned scene', async () => {
+  it('importSceneFile posts the parsed document with ?expectedRevision= and loads the returned scene', async () => {
     const { api, state, svc, scene } = setup();
     const doc = { ...scene, name: 'Imported Scene' };
     const file = new File([JSON.stringify(doc)], 'scene.json', { type: 'application/json' });
     const result = await svc.importSceneFile(file);
     expect(api.importScene).toHaveBeenCalledTimes(1);
-    expect(api.importScene).toHaveBeenCalledWith(scene.sceneId, doc);
+    expect(api.importScene).toHaveBeenCalledWith(scene.sceneId, doc, 2);
     expect(result.name).toBe('Imported Scene');
     expect(state.scene()?.name).toBe('Imported Scene');
     expect(state.revision()).toBe(3);
@@ -100,33 +101,52 @@ describe('SceneExportService', () => {
     expect(api.importScene).not.toHaveBeenCalled();
   });
 
-  it('importSceneFile surfaces the backend 400 message and leaves the scene untouched', async () => {
+  it('importSceneFile shows the backend 400 message verbatim and leaves the scene untouched', async () => {
     const { api, state, svc } = setup();
     api.importScene.mockImplementationOnce(() =>
       throwError(
         () =>
           new HttpErrorResponse({
             status: 400,
-            error: { message: 'Scene validation failed: objects overlap.' },
+            error: { message: 'Scene import failed spatial validation: COLLISION: Objects overlap.' },
           }),
       ),
     );
     const file = new File([JSON.stringify({ sceneId: 'x', objects: [] })], 'bad.json', {
       type: 'application/json',
     });
-    await expect(svc.importSceneFile(file)).rejects.toThrow('objects overlap');
+    await expect(svc.importSceneFile(file)).rejects.toThrow(
+      'Scene import failed spatial validation: COLLISION: Objects overlap.',
+    );
     expect(state.scene()?.name).toBe('Test Scene');
     expect(state.revision()).toBe(2);
   });
 
-  it('importSceneFile reports a 404 as the endpoint not being available yet', async () => {
+  it('importSceneFile shows the backend 409 message verbatim', async () => {
     const { api, svc } = setup();
     api.importScene.mockImplementationOnce(() =>
-      throwError(() => new HttpErrorResponse({ status: 404, error: { message: 'No static resource' } })),
+      throwError(
+        () =>
+          new HttpErrorResponse({
+            status: 409,
+            error: { code: 'STALE_REVISION', message: 'Stale revision: current revision is 5.', currentRevision: 5 },
+          }),
+      ),
     );
     const file = new File([JSON.stringify({ sceneId: 'x', objects: [] })], 'scene.json', {
       type: 'application/json',
     });
-    await expect(svc.importSceneFile(file)).rejects.toThrow('not available on this backend yet');
+    await expect(svc.importSceneFile(file)).rejects.toThrow('Stale revision: current revision is 5.');
+  });
+
+  it('importSceneFile reports a 404 as the scene not being found', async () => {
+    const { api, svc } = setup();
+    api.importScene.mockImplementationOnce(() =>
+      throwError(() => new HttpErrorResponse({ status: 404, error: { message: 'Scene not found' } })),
+    );
+    const file = new File([JSON.stringify({ sceneId: 'x', objects: [] })], 'scene.json', {
+      type: 'application/json',
+    });
+    await expect(svc.importSceneFile(file)).rejects.toThrow('not found on the server');
   });
 });
