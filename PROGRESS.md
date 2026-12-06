@@ -2,7 +2,8 @@
 
 Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
 pushes happen on Sai's approval, same gate as SyncSpace).
-Main: `a4bf121` (Day 4 complete + verified, 2026-11-30).
+Main: `e7250bd` (final delivery verification complete, 2026-11-30 —
+see "Final delivery verification" below; Day 4 main was `a4bf121`).
 GitHub main was last verified at `5b934409` (Day 1 pushed 2026-11-30
 ~02:12 EST, issues #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2
 and Day 3 have NOT been pushed yet (no push was made in this session;
@@ -13,6 +14,84 @@ one.
 Agent work (was branch `feature/agent-orchestrator`, from `ca45bb1`):
 merged to main as `8c464d4`; see "Agent orchestrator + genuine MCP
 client" below. NOT pushed to GitHub.
+
+## Final delivery verification — merged main `e7250bd` (2026-11-30)
+
+Branch `feature/final-delivery` (local only, no GitHub push, no
+issues/PRs). Full suites re-run on merged main, 20-step E2E against the
+real stack, real-browser render check, Compose validated by parsing
+only. Full report: `docs/DELIVERY.md`.
+
+- **Merged main HEAD:** `e7250bd` (merge: undo/redo, scene export/import,
+  PNG + GLB export, editor polish). Prior merges on the path here:
+  `99d4040` (final-audit backend fixes: concurrent-run 409, Ollama
+  pre-run probe, delete guard), `ddf2d28`/`87d92a3` (templates +
+  validated import), `51db1bf` (research harness, reconnect tests,
+  render disposal fix, performance observations).
+- **Backend suite:** **112 tests, 0 failures, 0 errors, 0 skipped,
+  BUILD SUCCESS, ~2m 12s** (`cd backend && ./mvnw test`).
+- **Frontend suite:** **160 tests passed, 0 failed, 17 files, ~24s**
+  (`npm test -- --watch=false`). **Build:** exit 0, no budget warnings,
+  ~17s; initial total 440.83 kB raw / 110.08 kB; editor chunk 786.76 kB
+  raw / 163.57 kB (was 736.50 kB — GLB export + undo/redo added code).
+- **20-step E2E:** 17 PASS, 3 UNVERIFIED (steps 6/11/13 — Ollama absent
+  in this VM), 0 FAIL. Real backend :8080 + frontend dev server :4200 +
+  real Postgres/Redis + Chromium. Highlights: MCP 9 tools discovered
+  over the real protocol with `get_scene_context` invoked; room → sofa →
+  coffee table → TV built progressively to VALID; manual transform via
+  the properties panel persisted (sofa Z −1.5 → 0.5, rev 6); deliberate
+  collision INVALID (0.850 m) with suggestion → deterministic move →
+  VALID; UI Save rev 8 → 9; refresh + backend restart both preserve the
+  scene byte-identically (rev 13, 9 objects, VALID, 14 version rows);
+  other-user GET/PATCH → 404, unauthenticated GET → 403. Extras all
+  PASS: templates (3/3 open, rev 0, VALID), undo/redo round-trip
+  (delete 10 → 9, undo → 10, redo → 9), valid import 200 (rev +1) +
+  invalid import 400 with revision unchanged, PNG 76,999 bytes, GLB
+  171,900 bytes (`glTF` magic), two-tab live sync (Plant A, no refresh),
+  dashboard lists the project. Scratch project deleted afterwards (204);
+  demo + templates untouched (all rev 0).
+- **Render check:** editor, dashboard, agent panel (Ollama-down state),
+  validation tab, export menu — all render; **0 console errors, 0 page
+  errors, 0 failed requests**. Screenshots `work/screenshots/43`–`54`.
+  Framing note (not a regression — same as Day 2 shot 18): the default /
+  reset camera sits outside the room walls, so furniture is hidden until
+  Hide walls / orbit / focus; Hide walls (54) shows the furnished room
+  rendering correctly. Focus (F) zooms very close (camera inside the
+  sofa's bounding volume, shot 53).
+- **Docker/startup:** `infrastructure/docker-compose.yml` parsed
+  (4 services, healthchecks, named volumes `postgres-data`/`redis-data`,
+  Postgres/Redis loopback-only, `AGENT_MCP_BASE_URL=http://backend:8080`)
+  and `docker compose config` passes. **Finding + fix:** the Compose
+  file referenced a `frontend/Dockerfile` that did not exist anywhere in
+  the repo — `docker compose up --build` would have failed on the
+  frontend service. Added `frontend/Dockerfile` (multi-stage Node 22 →
+  nginx, `/api` proxied to `backend:8080`) + `frontend/nginx.conf`;
+  the fix itself is **unverified** (Docker blocked in this VM) until the
+  Mac build runs. `.env.example` checked: dev placeholders only, no real
+  credentials. `docker compose up` itself NOT run here — live Mac run
+  remains.
+- **Docs updated on this branch:** README rewritten for the final state
+  (Mermaid diagrams, demo sequence, verified-results table);
+  `docs/architecture.md` (9 tools, 14 events, templates/import/
+  undo-redo/export, guards, probe, frontend Dockerfile);
+  `docs/mcp-tools.md` (suite count 112, transcript note);
+  `docs/scene-schema.md` (positive scale, export/import = this document);
+  `docs/websocket-events.md` (VERSION_RESTORED payload fixed, verified
+  note); `docs/research-evaluation.md` (live still PENDING, probe note);
+  `docs/api-contracts.md` (undo/redo UI wired, export menu);
+  new `docs/DELIVERY.md` (the final delivery report).
+- **Known limitations (unchanged from the audit, still open):** all 5
+  verification prompts UNVERIFIED (no live model); A-vs-B `live`
+  PENDING; multi-instance fan-out unverified; single-instance guards
+  only; pre-run probe gap; gizmo Y-drift; `save_scene` description not
+  persisted (by design); MCP GET `/mcp` stream 403 noise; no render-load
+  stress beyond ~10 objects.
+- **What remains on Sai's Mac:** `docker compose up --build` with
+  Ollama up (first check that the frontend Dockerfile builds); health
+  `ollama: UP`; the 5 verification prompts from the agent panel; the
+  A-vs-B live harness run; then decide on the model (`qwen2.5:7b` is
+  provisional). GitHub push of Days 2–5 is still pending Sai's approval
+  (last verified GitHub main `5b934409`, Day 1 only).
 
 ## Scene templates + validated import (branch `feature/scene-templates-export`, verified 2026-11-30)
 
