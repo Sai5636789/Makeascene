@@ -314,6 +314,10 @@ export class RenderingService {
       if (mesh.isMesh) {
         mesh.geometry.dispose();
         (mesh.material as THREE.Material).dispose();
+        // Drop the saved highlight colour with the mesh: otherwise the
+        // uuid-keyed map keeps one entry per removed object forever (and
+        // could restore a stale colour if a uuid were ever reused).
+        this.originalEmissive.delete(mesh.uuid);
       }
     });
     this.objects.delete(id);
