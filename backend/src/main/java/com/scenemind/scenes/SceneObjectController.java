@@ -137,33 +137,6 @@ public class SceneObjectController {
         room.scene().getId(), room.scene().getRevision());
   }
 
-  /**
-   * Validated scene import: the request body is a complete scene document
-   * (same schema as an export — see docs/api-contracts.md). The body's
-   * own {@code revision} is ignored; the current revision must be passed
-   * as {@code ?expectedRevision=} instead, because the body IS the
-   * document and the schema forbids extra fields. Missing
-   * {@code expectedRevision} → 400, stale → 409 STALE_REVISION, invalid
-   * document → 400 naming the failed check (schema or spatial), an active
-   * agent run → 409 ACTIVE_AGENT_RUN, cross-owner → 404. On success the
-   * document replaces the scene as a normal revision bump and returns the
-   * updated scene (same shape as GET /api/v1/scenes/{id}).
-   */
-  @PostMapping({"/api/v1/scenes/{sceneId}/import",
-      "/api/v1/projects/{projectId}/scenes/{sceneId}/import"})
-  public SceneDtos.SceneResponse importScene(
-      @RequestAttribute("userId") UUID userId,
-      @PathVariable UUID sceneId,
-      @PathVariable(required = false) UUID projectId,
-      @RequestBody JsonNode body,
-      @RequestParam(required = false) Integer expectedRevision) {
-    resolve(projectId, sceneId, userId);
-    if (expectedRevision == null)
-      throw badRequest("expectedRevision is required (?expectedRevision=)");
-    Scene scene = domain.importDocument(sceneId, userId, expectedRevision, body);
-    return domain.toResponse(scene);
-  }
-
   /** Enforces the project binding on the project-scoped routes; a no-op for the top-level routes. */
   private Scene resolve(UUID projectId, UUID sceneId, UUID ownerId) {
     return projectId == null ? domain.get(sceneId, ownerId) : domain.get(projectId, sceneId, ownerId);
