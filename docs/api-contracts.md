@@ -200,6 +200,16 @@ agent run on the scene → **409** `ACTIVE_AGENT_RUN` (same guard as
 every other human mutation); malformed JSON body → **400**
 `"Malformed JSON request body"`; unauthenticated → **403**.
 
+**Editor UI (wired, verified live 2026-11-30):** the editor's Export
+menu offers Scene JSON (.json, the document above), Import scene
+(.json — file picker → this endpoint, never a client-side-only
+validation + PUT, so an invalid file is rejected by the server and the
+current scene is untouched), Screenshot (.png, the viewport as an
+image), and 3D model (.glb, glTF binary via three.js `GLTFExporter`).
+Verified: PNG download 76,999 bytes; GLB download 171,900 bytes with
+`glTF` magic; valid import 200 (rev +1); schema-invalid file 400 with
+the revision unchanged.
+
 Example — round-trip an export:
 
 ```bash
@@ -212,7 +222,7 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
   "http://localhost:8080/api/v1/scenes/$ID/import?expectedRevision=1"
 ```
 
-## Undo / Redo (decision)
+## Undo / Redo (decision + wired UI)
 
 Undo/Redo is implemented **entirely through the restore endpoint** — no
 extra backend work is needed, and no new endpoint was added for it:
@@ -220,17 +230,25 @@ extra backend work is needed, and no new endpoint was added for it:
 - **Undo** = restore the previous version (`GET .../versions`, pick the
   row below the current revision). **Redo** = restore the version that was
   undone from. The frontend tracks the undone-from version id in a
-  client-side stack; the backend retains every version, so redo is just
-  another restore.
+  client-side stack (`SceneSyncService` history: past/future version-id
+  stacks, seeded from `GET .../versions` when a scene loads); the backend
+  retains every version, so redo is just another restore.
 - Undo creates a **new revision** (history is append-only): after an undo
   the current revision is higher than before, and the undone state is
   itself a restorable version. Undo/redo must therefore address versions
   by **id**, never by revision number.
 - Undo/redo is blocked during an active agent run (409
   `ACTIVE_AGENT_RUN`, same as any human mutation) and requires the current
-  `expectedRevision` (409 `STALE_REVISION` otherwise).
-- The UI work (buttons, stack, disabled states) belongs to the frontend;
-  until it is wired, Undo/Redo stays visibly DISABLED.
+  `expectedRevision` (409 `STALE_REVISION` otherwise). The editor buttons
+  (↶ Undo / ↷ Redo, plus Ctrl+Z / Ctrl+Shift+Z) are enabled only when
+  their stack is non-empty and no run is active; a new edit clears the
+  redo stack. A reload triggered by an outside change re-seeds the stacks
+  and orphans any redo stack.
+- **Verified live (2026-11-30, final verification):** delete an object
+  (10 → 9 objects, rev 10) → Undo (→ 10 objects, rev 11) → Redo (→ 9
+  objects, rev 12), with the "Redid the change." toast; buttons enabled
+  exactly when their stack is non-empty. Unit coverage:
+  `scene-history.spec.ts` (12 tests).
 
 ## Authorization audit (verified)
 

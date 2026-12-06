@@ -102,8 +102,10 @@ metric comes from the backend's validation and the persisted scene.
 - Approach A has no correction loop by design — that asymmetry *is* the
   experiment (does validation + correction earn its cost?), not a bug in
   the harness. Approach B's pre-run checkpoint bumps the revision by 1
-  before the model is consulted (known Day 4 behaviour); the harness
-  reads the final scene, so the bump does not affect any metric.
+  before the model is consulted — except when Ollama is already down at
+  run start, where the pre-run probe (final audit) fails the run first
+  and the revision is untouched; the harness reads the final scene, so
+  the bump does not affect any metric either way.
 
 ## How to run it on the Mac
 
@@ -140,3 +142,7 @@ Ollama and re-run; do not hand-edit the CSV.
   binary, nothing on `:11434`; `curl` exits 7, connection refused).
   No model was installed, none was attempted, no live numbers exist.
 - All 5 verification prompts remain **UNVERIFIED** against a live model.
+- Final verification (2026-11-30, merged main) re-confirmed this status:
+  nothing about the harness changed — no new numbers were produced, and
+  none are claimed. The next step is the Mac run above, not another
+  harness change.

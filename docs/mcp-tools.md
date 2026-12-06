@@ -400,7 +400,7 @@ POST /mcp  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVers
 
 POST /mcp  {"jsonrpc":"2.0","method":"notifications/initialized"}  → 202
 POST /mcp  {"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}
-  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...8 tools at the time...}]}}
+  → event:message data:{"jsonrpc":"2.0","id":2,"result":{"tools":[{...9 tools now; 8 at the time of this transcript, before update_lighting was added...}]}}
   → tools: ['remove_object', 'update_object', 'add_object', 'create_room', 'get_scene_context', 'search_assets', 'validate_layout', 'save_scene']
 
 tools/call get_scene_context   → revision 0, objects []          (isError=false)
@@ -422,7 +422,7 @@ Unauthenticated `POST /mcp` (no `Authorization` header) → **403**.
 
 ```bash
 cd backend
-./mvnw test                                  # full suite (58 tests)
+./mvnw test                                  # full suite (112 tests, 2026-11-30)
 ./mvnw -Dtest=McpVerificationClientTest test # the 10-step verification sequence alone
 ```
 
