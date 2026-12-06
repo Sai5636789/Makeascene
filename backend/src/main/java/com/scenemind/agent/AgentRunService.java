@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.scenemind.agent.AgentLlmClient.Decision;
 import com.scenemind.agent.AgentLlmClient.Turn;
+import com.scenemind.common.ActiveAgentRunException;
 import com.scenemind.common.AgentExecutionContext;
 import com.scenemind.scenes.Scene;
 import com.scenemind.scenes.SceneDomainService;
@@ -27,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -35,7 +37,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /**
  * The agent orchestrator: runs a user prompt against one scene asynchronously.
  *
- * <p>Flow per run: write a pre-run checkpoint (so the pre-run state is
+ * <p>Flow per run: probe Ollama reachability first (an unreachable model
+ * fails the run before any checkpoint is written, so the scene revision
+ * is untouched) → write a pre-run checkpoint (so the pre-run state is
  * always restorable) → mark RUNNING → build a per-run genuine MCP client (the
  * calling user's JWT as Bearer) → discover the live tools → loop: ask the
  * model for one structured decision, validate it against the <em>discovered</em>
@@ -49,7 +53,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * run as the agent (they bypass the active-run guard — the run itself is
  * active while they execute); a failed pre-run checkpoint fails the run
  * before the model is consulted, while a failed post-run checkpoint is
- * logged and never overturns a COMPLETED run.
+ * logged and never overturns a COMPLETED run. The reachability probe only
+ * covers "Ollama is already down when the run starts": Ollama can still
+ * go down between the probe and the first model call (or be up while the
+ * model is missing), in which case the run fails after the checkpoint
+ * exactly as before.
  *
  * <p>Hard rules, enforced here (not trusted to the model):
  * <ul>
@@ -108,6 +116,11 @@ public class AgentRunService {
   private final ConcurrentHashMap<UUID, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
   /** Per-run locks serializing run mutations (async thread vs. cancel endpoint). */
   private final ConcurrentHashMap<UUID, Object> runLocks = new ConcurrentHashMap<>();
+  /** Per-scene locks serializing run creation, so two concurrent create calls cannot both pass the active-run check. */
+  private final ConcurrentHashMap<UUID, Object> sceneLocks = new ConcurrentHashMap<>();
+  /** The statuses in which a run counts as active (same set as {@link AgentRunActiveChecker}). */
+  private static final List<AgentRunStatus> ACTIVE_STATUSES =
+      List.of(AgentRunStatus.QUEUED, AgentRunStatus.RUNNING, AgentRunStatus.VALIDATING);
 
   public AgentRunService(AgentRunRepository runs, AgentToolCallRepository toolCalls,
                          SceneDomainService scenes, SceneRepository sceneRepo,
@@ -124,14 +137,30 @@ public class AgentRunService {
 
   // ---- creation / reads (request thread) ----
 
-  /** Creates a QUEUED run for an already ownership-checked scene. Does not start it. */
+  /**
+   * Creates a QUEUED run for an already ownership-checked scene. Does not start it.
+   * Rejects a second run while one is already active (QUEUED/RUNNING/VALIDATING)
+   * on the same scene with 409 {@code ACTIVE_AGENT_RUN} carrying the active
+   * run id — one run per scene at a time, so two runs can never race the
+   * scene revision or each other's checkpoints. Creation is serialized on
+   * a per-scene lock, so two concurrent requests cannot both pass the
+   * check on this instance; across backend instances the check is
+   * best-effort (no DB-level guard — see docs/agent-runs.md).
+   */
   public AgentRun createRun(Scene scene, String prompt) {
-    AgentRun run = new AgentRun();
-    run.setProjectId(scene.getProjectId());
-    run.setSceneId(scene.getId());
-    run.setStatus(AgentRunStatus.QUEUED);
-    run.setPrompt(prompt);
-    return runs.save(run);
+    synchronized (lockForScene(scene.getId())) {
+      Optional<AgentRun> active = runs.findFirstBySceneIdAndStatusInOrderByCreatedAtDesc(
+          scene.getId(), ACTIVE_STATUSES);
+      if (active.isPresent()) {
+        throw new ActiveAgentRunException(scene.getId(), active.get().getId());
+      }
+      AgentRun run = new AgentRun();
+      run.setProjectId(scene.getProjectId());
+      run.setSceneId(scene.getId());
+      run.setStatus(AgentRunStatus.QUEUED);
+      run.setPrompt(prompt);
+      return runs.save(run);
+    }
   }
 
   /** Owner-scoped load: a run whose scene belongs to someone else reads as 404. */
@@ -219,6 +248,14 @@ public class AgentRunService {
     String error = null;
 
     try (McpAgentClient mcp = McpAgentClient.connect(props.getMcpBaseUrl(), jwt)) {
+      // Reachability probe BEFORE the pre-run checkpoint: when Ollama is
+      // already down, the run fails here with the "Ollama is unavailable"
+      // error and no checkpoint is written, so the scene revision is
+      // untouched (previously the checkpoint bumped a fresh scene 0 → 1
+      // even for a run that failed immediately). The probe cannot cover
+      // Ollama going down between here and the first model call, or a
+      // missing model — those still fail after the checkpoint.
+      llm.reachabilityError().ifPresent(msg -> { throw new OllamaPrecheckException(msg); });
       // Checkpoint BEFORE the run starts, so the pre-run state is always
       // recoverable (restore endpoint) even if the run fails, is cancelled
       // or times out. Runs as the agent: this run is already RUNNING, so an
@@ -301,6 +338,10 @@ public class AgentRunService {
             failedKeys, warnings, toolCallCount, deadline);
       }
     } catch (AgentLlmClient.LlmUnavailableException e) {
+      if (outcome == null) { error = e.getMessage(); outcome = AgentRunStatus.FAILED; }
+    } catch (OllamaPrecheckException e) {
+      // Ollama was already down when the run started: fail before any
+      // checkpoint was written (no revision bump, no tool calls).
       if (outcome == null) { error = e.getMessage(); outcome = AgentRunStatus.FAILED; }
     } catch (RunGoneException e) {
       // The run (or its scene/project) was deleted mid-run — e.g. the owner
@@ -586,6 +627,10 @@ public class AgentRunService {
     return runLocks.computeIfAbsent(runId, k -> new Object());
   }
 
+  private Object lockForScene(UUID sceneId) {
+    return sceneLocks.computeIfAbsent(sceneId, k -> new Object());
+  }
+
   private boolean isCancelled(UUID runId) {
     AtomicBoolean flag = cancelFlags.get(runId);
     if (flag != null && flag.get()) return true;
@@ -600,6 +645,11 @@ public class AgentRunService {
   /** Thrown when the run row disappears mid-run; the loop aborts quietly (see executeRun). */
   private static class RunGoneException extends RuntimeException {
     RunGoneException(String message) { super(message); }
+  }
+
+  /** Thrown when the pre-run Ollama probe fails; the run ends FAILED before any checkpoint. */
+  private static class OllamaPrecheckException extends RuntimeException {
+    OllamaPrecheckException(String message) { super(message); }
   }
 
   private static long durationMs(AgentRun run) {
