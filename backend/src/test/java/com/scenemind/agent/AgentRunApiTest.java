@@ -120,6 +120,33 @@ class AgentRunApiTest {
   }
 
   @Test
+  void ollamaDownRunLeavesRevisionUnchanged() throws Exception {
+    // The pre-run Ollama probe fails before any checkpoint is written, so
+    // an Ollama-down run must not bump the scene revision (previously the
+    // pre-run checkpoint alone moved a fresh scene 0 → 1).
+    String runId = createRun();
+    JsonNode terminal = pollUntilTerminal(runId, 30_000);
+    assertEquals("FAILED", terminal.path("status").asText());
+    assertTrue(terminal.path("error").asText().startsWith("Ollama is unavailable"));
+    assertEquals(0, terminal.path("toolCallCount").asInt());
+
+    MvcResult scene = mvc.perform(get("/api/v1/scenes/" + sceneId)
+            .header("Authorization", "Bearer " + token))
+        .andExpect(status().isOk()).andReturn();
+    JsonNode sceneBody = M.readTree(scene.getResponse().getContentAsString());
+    assertEquals(0, sceneBody.path("revision").asInt(),
+        "no checkpoint was written, so the revision must still be 0");
+    assertEquals(0, sceneBody.path("state").path("objects").size());
+
+    MvcResult listed = mvc.perform(get("/api/v1/scenes/" + sceneId + "/versions")
+            .header("Authorization", "Bearer " + token))
+        .andExpect(status().isOk()).andReturn();
+    JsonNode versions = M.readTree(listed.getResponse().getContentAsString());
+    assertEquals(1, versions.size(), "only the creation version row; no pre-run checkpoint");
+    assertEquals(0, versions.get(0).path("revision").asInt());
+  }
+
+  @Test
   void crossOwnerRunReadsAs404() throws Exception {
     String runId = createRun();
     var other = register("agentrun-other-");

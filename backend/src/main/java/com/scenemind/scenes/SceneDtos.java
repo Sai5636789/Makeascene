@@ -14,6 +14,4 @@ public class SceneDtos {
                              RoomDims room, UUID sceneId, int revision) {}
   /** One checkpoint (scene version) as listed by GET .../versions: metadata only, never the full state. */
   public record VersionResponse(UUID id, UUID sceneId, int revision, int objectCount, Instant createdAt) {}
-  /** One built-in template as listed by GET /api/v1/templates: {@code id} is the stable template slug. */
-  public record TemplateResponse(String id, String name, String description, UUID sceneId, UUID projectId) {}
 }

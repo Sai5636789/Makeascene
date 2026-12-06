@@ -40,6 +40,22 @@ public interface AgentLlmClient {
     public LlmUnavailableException(String message, Throwable cause) { super(message, cause); }
   }
 
+  /**
+   * Lightweight pre-flight probe of the model backend, run before a run
+   * writes its pre-run checkpoint: empty when the model looks reachable,
+   * otherwise the "Ollama is unavailable" error the run should fail with
+   * (no checkpoint written, no revision bumped). The default assumes
+   * reachable, so test stubs that script {@link #nextTurn} failures keep
+   * working — they model the residual case where the backend answers the
+   * probe but the model call itself fails, in which case the checkpoint
+   * was already written. The production implementation
+   * ({@link OllamaAgentLlmClient}) does a short-timeout GET of Ollama's
+   * {@code /api/tags}.
+   */
+  default java.util.Optional<String> reachabilityError() {
+    return java.util.Optional.empty();
+  }
+
   /** Asks the model for its next decision. Throws {@link LlmUnavailableException} if the model is unreachable. */
   Decision nextTurn(LlmRequest request);
 }

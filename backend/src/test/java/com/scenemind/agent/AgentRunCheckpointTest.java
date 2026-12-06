@@ -156,8 +156,13 @@ class AgentRunCheckpointTest {
 
   @Test
   void failedRunWritesOnlyPreRunCheckpoint() throws Exception {
-    // The model is unreachable on the first turn: FAILED, 0 tool calls,
-    // but the pre-run checkpoint was still written (rev 0 → 1).
+    // The stub reports Ollama reachable at the pre-run probe (the default
+    // reachabilityError), then the first model call fails: FAILED, 0 tool
+    // calls, but the pre-run checkpoint was still written (rev 0 → 1).
+    // This is the residual case the probe cannot cover — Ollama (or the
+    // model) failing after the probe. A run whose probe itself fails
+    // never writes the checkpoint; see AgentRunApiTest
+    // ollamaDownRunLeavesRevisionUnchanged.
     StubAgentLlmClient.handler = req -> {
       throw new AgentLlmClient.LlmUnavailableException("Ollama is unavailable (test stub)");
     };

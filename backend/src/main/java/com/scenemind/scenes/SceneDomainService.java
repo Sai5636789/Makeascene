@@ -12,7 +12,6 @@ import com.scenemind.projects.ProjectService;
 import com.scenemind.realtime.SceneEvent;
 import com.scenemind.realtime.SceneEventPublisher;
 import com.scenemind.realtime.SceneEventType;
-import com.scenemind.spatial.SpatialValidationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -45,18 +44,16 @@ public class SceneDomainService {
   private final ProjectService projects;
   private final SceneValidator validator;
   private final CatalogAssetService catalog;
-  private final SpatialValidationService spatial;
   private final ActiveAgentRunChecker activeRuns;
   private final SceneEventPublisher events;
   private final ObjectMapper mapper = new ObjectMapper();
 
   public SceneDomainService(SceneRepository scenes, SceneVersionRepository versions,
                             ProjectService projects, SceneValidator validator,
-                            CatalogAssetService catalog, SpatialValidationService spatial,
-                            ActiveAgentRunChecker activeRuns,
+                            CatalogAssetService catalog, ActiveAgentRunChecker activeRuns,
                             SceneEventPublisher events) {
     this.scenes = scenes; this.versions = versions; this.projects = projects;
-    this.validator = validator; this.catalog = catalog; this.spatial = spatial;
+    this.validator = validator; this.catalog = catalog;
     this.activeRuns = activeRuns; this.events = events;
   }
 
@@ -216,56 +213,6 @@ public class SceneDomainService {
     int clientRevision = doc.path("revision").asInt(-1);
     checkRevision(scene, clientRevision);
     ObjectNode updated = doc.deepCopy();
-    updated.put("name", scene.getName());
-    Scene persisted = persist(scene, updated);
-    ObjectNode updatedPayload = SceneEvent.newPayload();
-    updatedPayload.put("revision", persisted.getRevision());
-    publish(SceneEventType.SCENE_UPDATED, persisted, null, null, updatedPayload);
-    ObjectNode savedPayload = SceneEvent.newPayload();
-    savedPayload.put("revision", persisted.getRevision());
-    publish(SceneEventType.SCENE_SAVED, persisted, null, null, savedPayload);
-    return persisted;
-  }
-
-  /**
-   * Validated scene import (POST .../scenes/{id}/import). The request body
-   * is a complete scene document in the same schema as an export. It is
-   * validated twice before anything is written: first against the JSON
-   * Schema (via {@link SceneValidator}), then against the spatial
-   * validator — either failure rejects the import with 400 and a message
-   * naming the check that failed and why. A spatially WARNING document
-   * (only partial-support warnings, no errors) is accepted; only INVALID
-   * is rejected.
-   *
-   * <p>On success the document replaces the scene's content as a normal
-   * revision: revision bumps server-side, a {@code scene_versions} row is
-   * written, and SCENE_UPDATED + SCENE_SAVED are broadcast — exactly like
-   * a full-document save. The document's own {@code sceneId},
-   * {@code name} and {@code revision} are ignored and forced to the
-   * target scene (so an export of scene A imports cleanly into scene B);
-   * the document must still carry them, because the schema requires them.
-   * {@code expectedRevision} must equal the stored revision (stale → 409
-   * STALE_REVISION); an active agent run → 409 ACTIVE_AGENT_RUN;
-   * cross-owner → 404.
-   */
-  @Transactional
-  public Scene importDocument(UUID sceneId, UUID ownerId, int expectedRevision, JsonNode doc) {
-    Scene scene = get(sceneId, ownerId);
-    checkHumanMutationAllowed(sceneId);
-    if (doc == null || !doc.isObject()) throw badRequest("import body must be a scene document (JSON object)");
-    List<String> errors = validator.validate(doc);
-    if (!errors.isEmpty())
-      throw badRequest("Scene import failed schema validation: " + String.join("; ", errors));
-    var spatialResult = spatial.validate(doc);
-    if ("INVALID".equals(spatialResult.status())) {
-      String detail = spatialResult.issues().stream()
-          .map(i -> i.type() + ": " + i.message())
-          .collect(java.util.stream.Collectors.joining("; "));
-      throw badRequest("Scene import failed spatial validation: " + detail);
-    }
-    checkRevision(scene, expectedRevision);
-    ObjectNode updated = doc.deepCopy();
-    updated.put("sceneId", scene.getId().toString());
     updated.put("name", scene.getName());
     Scene persisted = persist(scene, updated);
     ObjectNode updatedPayload = SceneEvent.newPayload();

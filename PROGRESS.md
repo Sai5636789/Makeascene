@@ -2,7 +2,7 @@
 
 Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
 pushes happen on Sai's approval, same gate as SyncSpace).
-Main: `a4bf121` (Day 4 complete + verified, 2026-11-30).
+Main: `b9b8377` (Day 4 complete + verified, 2026-11-30).
 GitHub main was last verified at `5b934409` (Day 1 pushed 2026-11-30
 ~02:12 EST, issues #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2
 and Day 3 have NOT been pushed yet (no push was made in this session;
@@ -13,115 +13,6 @@ one.
 Agent work (was branch `feature/agent-orchestrator`, from `ca45bb1`):
 merged to main as `8c464d4`; see "Agent orchestrator + genuine MCP
 client" below. NOT pushed to GitHub.
-
-## Scene templates + validated import (branch `feature/scene-templates-export`, verified 2026-11-30)
-
-Backend-only; local only, no GitHub push, no issues/PRs. Full suite:
-**107 tests, 0 failures** (86 at Day 4 + 21 new).
-
-### Scene templates
-
-- **Factory** (`scenes/SceneTemplates.java`): builds the three template
-  documents (schema v1, revision 0) ONLY from the real 15-asset catalog
-  plus a room shell (Floor + four walls) in the exact `createRoom`
-  convention — no invented assets; object dimensions and floor-rest
-  heights (height / 2) come from `CatalogAssetService`.
-  - **Modern Living Room** — 6×5×2.7 m; TV against the north wall,
-    coffee table between it and the sofa, a plant in each far corner,
-    warm lighting (ambient `#ffd9a0` at 0.9, directional `#fff2dd`).
-    10 objects (5 room + 5 furniture).
-  - **Professional Office** — 8×6×2.7 m; four desks in a row with one
-    chair behind each, bookshelf against the south wall. 14 objects.
-  - **Minimalist Bedroom** — 5×4×2.7 m; double bed, cabinet against
-    the east wall, floor lamp and plant in the south corners. 9 objects.
-- **Seeding** (`configuration/TemplateSeeder.java`, `@Order(2)` after
-  `DemoSeeder`'s `@Order(1)`, skipped under the `test` profile):
-  idempotent — creates a "Templates" project for the demo user holding
-  the three template scenes at revision 0, skipping any scene that
-  already exists by name (edits are never overwritten). Each document
-  is validated against the JSON schema AND the spatial validator before
-  it is written; a failing template fails startup loudly. No Flyway
-  migration was needed (no schema change).
-- **`GET /api/v1/templates`** (`scenes/TemplateController.java` +
-  `TemplateService`): read-only list in definition order —
-  `{id (stable slug), name, description, sceneId, projectId}`.
-  Authenticated but not owner-scoped (shared read-only data, like the
-  asset catalog); `[]` when nothing is seeded. Template scenes are
-  ordinary scenes: they open via `GET /api/v1/scenes/{sceneId}` and
-  edit/persist with normal revisions. Caveat: opening/editing goes
-  through the normal owner-scoped scene endpoints, so it works as the
-  demo user; another user opening a template `sceneId` reads 404.
-- **Tests:** `SceneTemplatesTest` (7 — each template builds and
-  validates VALID, per-template contents, catalog-only assets with
-  exact catalog dimensions, unknown slug rejected) and
-  `TemplateApiTest` (4 — lists 3 in order with slugs/sceneIds, every
-  listed scene opens as a normal scene, empty when unseeded,
-  unauthenticated 403, another user's "Templates" project is not the
-  demo user's). Note: `TemplateApiTest` uses `templates-demo@test.local`
-  as the demo address via `@TestPropertySource` — the real
-  `demo@scenemind.local` already exists in the shared test database
-  (seeded by the live backend), so registering it 409s.
-
-### Validated scene import
-
-- **`POST /api/v1/scenes/{sceneId}/import`** (+ project-scoped mirror
-  `POST /api/v1/projects/{projectId}/scenes/{sceneId}/import`),
-  `SceneDomainService.importDocument` + `SceneObjectController`:
-  the body is a complete scene document (same schema as an export).
-  Validated twice before anything is written — JSON schema first, then
-  spatial — either failure rejects with **400** naming the failed
-  check: `"Scene import failed schema validation: …"` or `"Scene
-  import failed spatial validation: COLLISION: …"`. Spatial `WARNING`
-  (only partial-support warnings) is accepted; only `INVALID` is
-  rejected. On success the document replaces the scene as a normal
-  revision bump + `scene_versions` row, broadcasting `SCENE_UPDATED` +
-  `SCENE_SAVED`, exactly like a full-document save.
-- **`expectedRevision` is a required query parameter**
-  (`?expectedRevision={n}`) — NOT in the body, because the body IS the
-  scene document and the schema forbids extra fields. Missing → 400
-  `"expectedRevision is required (?expectedRevision=)"`; stale → 409
-  `STALE_REVISION`; active agent run → 409 `ACTIVE_AGENT_RUN`;
-  cross-owner → 404; unknown scene → 404.
-- **The document's own `sceneId`, `name` and `revision` are ignored**
-  and forced to the target scene, so an export of scene A imports
-  cleanly into scene B (they must still be present and schema-valid).
-- Full contract with examples: `docs/api-contracts.md` ("Scene
-  templates" + "Validated scene import") — exact and final for the
-  frontend import UI. `README.md` API list updated.
-- **Tests:** `SceneImportApiTest` (10 — export → import rev 0→1,
-  re-import of the export rev 1→2 with matching content, 3 version
-  rows; cross-scene import normalizes sceneId/name; bad schema 400,
-  collision 400, unknown asset 400, missing expectedRevision 400,
-  stale 409, cross-owner 404, unknown scene 404, project-scoped
-  mirror).
-
-### Live verification (running backend from this branch, 2026-11-30)
-
-Demo login → scratch project (deleted afterwards, 204; scene then
-404) + the seeded templates, untouched at revision 0 throughout.
-
-- Startup log: `Seeding Templates project for demo@scenemind.local`
-  → all three scenes seeded (10 / 14 / 9 objects, revision 0).
-  **Restart check:** second start logged `already present, skipping`
-  for all three and `GET /api/v1/templates` still returned exactly 3
-  with identical scene/project ids — seeder is idempotent.
-- `GET /api/v1/templates` → 3 entries in definition order
-  (`modern-living-room`, `professional-office`, `minimalist-bedroom`).
-- Each template `GET`s correctly (revision 0) and validates **VALID**
-  over `POST .../validate` (0 issues): living room 10 objects, office
-  14, bedroom 9.
-- Import happy path: living-room export imported into the scratch
-  scene rev 0→1 (10 objects, content matches), export re-imported
-  rev 1→2, 3 `scene_versions` rows.
-- Invalid imports: schema-invalid doc (lighting removed) → **400**
-  `"Scene import failed schema validation: $: required property
-  'lighting' not found"`; two sofas at the same spot → **400**
-  `"Scene import failed spatial validation: COLLISION: Objects 'Sofa'
-  and 'Sofa Two' intersect by 0.850 m."` Revision stayed 2 after both
-  rejections (nothing written).
-- Known issue: none. The seeded Templates project/scenes now exist in
-  the shared dev database (seed data, idempotent — a merge to main
-  keeps them; deleting them would just re-seed on next start).
 
 ## Agent orchestrator + genuine MCP client (verified 2026-11-30)
 
@@ -892,10 +783,10 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 107, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.** (86 at Day 4 + 21 new:
-7 template factory + 10 import + 4 template API, full suite re-run on
-branch `feature/scene-templates-export` 2026-11-30.)
+Backend `cd backend && ./mvnw test` — **Tests run: 86, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (69 at Day 3 + 5 realtime
+events + 11 checkpoints/guard/auth + 1 concurrent-revision
+regression test, full suite re-run on merged Day 4 main 2026-11-30.)
 
 | Test class | Tests | Covers |
 |---|---|---|
@@ -918,9 +809,6 @@ branch `feature/scene-templates-export` 2026-11-30.)
 | `AgentRunApiTest` | 5 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 | `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
-| `SceneTemplatesTest` | 7 | Each template builds and validates VALID through SpatialValidationService; per-template contents (living room sofa/table/TV/2 plants + warm lighting, office 4 desks/4 chairs/bookshelf, bedroom bed/cabinet/lamp/plant); catalog-only assets with exact catalog dimensions, floor-rest heights; unknown slug rejected |
-| `SceneImportApiTest` | 10 | Export → import rev 0→1, re-import rev 1→2 with matching content, 3 version rows; cross-scene import normalizes sceneId/name; bad schema 400, collision 400, unknown asset 400, missing expectedRevision 400, stale 409, cross-owner 404, unknown scene 404, project-scoped mirror |
-| `TemplateApiTest` | 4 | GET /api/v1/templates lists 3 in definition order with slugs/sceneIds; every listed scene opens as a normal scene; empty when unseeded; unauthenticated 403; another user's "Templates" project is not the demo user's |
 
 Frontend `cd frontend && npm test -- --watch=false` — **Tests: 133
 passed, 0 failed (14 files).** Build passes (`npm run build`) with no
