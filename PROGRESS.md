@@ -2,7 +2,7 @@
 
 Target repo: https://github.com/Sai5636789/Makeascene (public; local build —
 pushes happen on Sai's approval, same gate as SyncSpace).
-Main: `b9b8377` (Day 4 complete + verified, 2026-11-30).
+Main: `a4bf121` (Day 4 complete + verified, 2026-11-30).
 GitHub main was last verified at `5b934409` (Day 1 pushed 2026-11-30
 ~02:12 EST, issues #1–#5, PRs #6–#7 merged, 0 open issues) — Day 2
 and Day 3 have NOT been pushed yet (no push was made in this session;
@@ -13,6 +13,115 @@ one.
 Agent work (was branch `feature/agent-orchestrator`, from `ca45bb1`):
 merged to main as `8c464d4`; see "Agent orchestrator + genuine MCP
 client" below. NOT pushed to GitHub.
+
+## Scene templates + validated import (branch `feature/scene-templates-export`, verified 2026-11-30)
+
+Backend-only; local only, no GitHub push, no issues/PRs. Full suite:
+**107 tests, 0 failures** (86 at Day 4 + 21 new).
+
+### Scene templates
+
+- **Factory** (`scenes/SceneTemplates.java`): builds the three template
+  documents (schema v1, revision 0) ONLY from the real 15-asset catalog
+  plus a room shell (Floor + four walls) in the exact `createRoom`
+  convention — no invented assets; object dimensions and floor-rest
+  heights (height / 2) come from `CatalogAssetService`.
+  - **Modern Living Room** — 6×5×2.7 m; TV against the north wall,
+    coffee table between it and the sofa, a plant in each far corner,
+    warm lighting (ambient `#ffd9a0` at 0.9, directional `#fff2dd`).
+    10 objects (5 room + 5 furniture).
+  - **Professional Office** — 8×6×2.7 m; four desks in a row with one
+    chair behind each, bookshelf against the south wall. 14 objects.
+  - **Minimalist Bedroom** — 5×4×2.7 m; double bed, cabinet against
+    the east wall, floor lamp and plant in the south corners. 9 objects.
+- **Seeding** (`configuration/TemplateSeeder.java`, `@Order(2)` after
+  `DemoSeeder`'s `@Order(1)`, skipped under the `test` profile):
+  idempotent — creates a "Templates" project for the demo user holding
+  the three template scenes at revision 0, skipping any scene that
+  already exists by name (edits are never overwritten). Each document
+  is validated against the JSON schema AND the spatial validator before
+  it is written; a failing template fails startup loudly. No Flyway
+  migration was needed (no schema change).
+- **`GET /api/v1/templates`** (`scenes/TemplateController.java` +
+  `TemplateService`): read-only list in definition order —
+  `{id (stable slug), name, description, sceneId, projectId}`.
+  Authenticated but not owner-scoped (shared read-only data, like the
+  asset catalog); `[]` when nothing is seeded. Template scenes are
+  ordinary scenes: they open via `GET /api/v1/scenes/{sceneId}` and
+  edit/persist with normal revisions. Caveat: opening/editing goes
+  through the normal owner-scoped scene endpoints, so it works as the
+  demo user; another user opening a template `sceneId` reads 404.
+- **Tests:** `SceneTemplatesTest` (7 — each template builds and
+  validates VALID, per-template contents, catalog-only assets with
+  exact catalog dimensions, unknown slug rejected) and
+  `TemplateApiTest` (4 — lists 3 in order with slugs/sceneIds, every
+  listed scene opens as a normal scene, empty when unseeded,
+  unauthenticated 403, another user's "Templates" project is not the
+  demo user's). Note: `TemplateApiTest` uses `templates-demo@test.local`
+  as the demo address via `@TestPropertySource` — the real
+  `demo@scenemind.local` already exists in the shared test database
+  (seeded by the live backend), so registering it 409s.
+
+### Validated scene import
+
+- **`POST /api/v1/scenes/{sceneId}/import`** (+ project-scoped mirror
+  `POST /api/v1/projects/{projectId}/scenes/{sceneId}/import`),
+  `SceneDomainService.importDocument` + `SceneObjectController`:
+  the body is a complete scene document (same schema as an export).
+  Validated twice before anything is written — JSON schema first, then
+  spatial — either failure rejects with **400** naming the failed
+  check: `"Scene import failed schema validation: …"` or `"Scene
+  import failed spatial validation: COLLISION: …"`. Spatial `WARNING`
+  (only partial-support warnings) is accepted; only `INVALID` is
+  rejected. On success the document replaces the scene as a normal
+  revision bump + `scene_versions` row, broadcasting `SCENE_UPDATED` +
+  `SCENE_SAVED`, exactly like a full-document save.
+- **`expectedRevision` is a required query parameter**
+  (`?expectedRevision={n}`) — NOT in the body, because the body IS the
+  scene document and the schema forbids extra fields. Missing → 400
+  `"expectedRevision is required (?expectedRevision=)"`; stale → 409
+  `STALE_REVISION`; active agent run → 409 `ACTIVE_AGENT_RUN`;
+  cross-owner → 404; unknown scene → 404.
+- **The document's own `sceneId`, `name` and `revision` are ignored**
+  and forced to the target scene, so an export of scene A imports
+  cleanly into scene B (they must still be present and schema-valid).
+- Full contract with examples: `docs/api-contracts.md` ("Scene
+  templates" + "Validated scene import") — exact and final for the
+  frontend import UI. `README.md` API list updated.
+- **Tests:** `SceneImportApiTest` (10 — export → import rev 0→1,
+  re-import of the export rev 1→2 with matching content, 3 version
+  rows; cross-scene import normalizes sceneId/name; bad schema 400,
+  collision 400, unknown asset 400, missing expectedRevision 400,
+  stale 409, cross-owner 404, unknown scene 404, project-scoped
+  mirror).
+
+### Live verification (running backend from this branch, 2026-11-30)
+
+Demo login → scratch project (deleted afterwards, 204; scene then
+404) + the seeded templates, untouched at revision 0 throughout.
+
+- Startup log: `Seeding Templates project for demo@scenemind.local`
+  → all three scenes seeded (10 / 14 / 9 objects, revision 0).
+  **Restart check:** second start logged `already present, skipping`
+  for all three and `GET /api/v1/templates` still returned exactly 3
+  with identical scene/project ids — seeder is idempotent.
+- `GET /api/v1/templates` → 3 entries in definition order
+  (`modern-living-room`, `professional-office`, `minimalist-bedroom`).
+- Each template `GET`s correctly (revision 0) and validates **VALID**
+  over `POST .../validate` (0 issues): living room 10 objects, office
+  14, bedroom 9.
+- Import happy path: living-room export imported into the scratch
+  scene rev 0→1 (10 objects, content matches), export re-imported
+  rev 1→2, 3 `scene_versions` rows.
+- Invalid imports: schema-invalid doc (lighting removed) → **400**
+  `"Scene import failed schema validation: $: required property
+  'lighting' not found"`; two sofas at the same spot → **400**
+  `"Scene import failed spatial validation: COLLISION: Objects 'Sofa'
+  and 'Sofa Two' intersect by 0.850 m."` Revision stayed 2 after both
+  rejections (nothing written).
+- Known issue: none. The seeded Templates project/scenes now exist in
+  the shared dev database (seed data, idempotent — a merge to main
+  keeps them; deleting them would just re-seed on next start).
 
 ## Agent orchestrator + genuine MCP client (verified 2026-11-30)
 
@@ -587,84 +696,140 @@ server (:4200). **Console errors: 0. Page errors: 0. Failed requests:
   command line and kills it — use a self-excluding pattern
   (`spring-boot:ru[n]`) or kill by PID.
 
-## Final audit — backend fixes (verified 2026-11-30)
+## Research harness + performance (Worker D — local only, not merged)
 
-Branch `feature/final-audit-fixes` (local only, not pushed to GitHub,
-not merged). Backend **91/91 tests** (86 at Day 4 + 5 new), full suite
-re-run on the branch (see Tests table). No frontend changes, no schema
-changes, no Flyway migration.
+Branch `feature/research-harness-perf` (from `a4bf121`), local only — no
+GitHub push. Backend **86/86**, frontend **135/135** (was 133; +2
+reconnect-recovery tests, see below).
 
-- **Concurrent runs rejected (was a Day 4 follow-up):**
-  `AgentRunService.createRun` now checks for an active
-  (QUEUED/RUNNING/VALIDATING) run on the scene and rejects a second
-  create with 409 `ACTIVE_AGENT_RUN` carrying the active run id
-  (the existing structured body — same code the human-mutation guard
-  already returns). Creation is serialized on a per-scene in-memory
-  lock, so two concurrent creates cannot both pass the check on one
-  instance. New `AgentRunConcurrencyTest` (4 tests, stubbed LLM held
-  in RUNNING): second run → 409 naming the active run, first run
-  untouched; a new run is accepted once the previous one is terminal.
-- **Pre-run checkpoint no longer bumps the revision on an Ollama-down
-  run:** `AgentRunService` probes Ollama before the checkpoint —
-  `AgentLlmClient.reachabilityError()` (new default: reachable), with
-  the production check in `OllamaAgentLlmClient` (short-timeout GET of
-  `{ollama-base-url}/api/tags`, 2 s connect / 3 s request; any 2xx =
-  reachable, anything else = the same "Ollama is unavailable" error
-  the model call produces). An Ollama-down run now ends FAILED with 0
-  tool calls and the scene revision untouched (fresh scene stays 0, 1
-  version row). New test `AgentRunApiTest.
-  ollamaDownRunLeavesRevisionUnchanged` proves it. The probe only
-  covers "Ollama already down at run start": Ollama going down between
-  probe and first model call, or Ollama up with the model missing,
-  still fails after the checkpoint — `AgentRunCheckpointTest.
-  failedRunWritesOnlyPreRunCheckpoint` now documents that it models
-  exactly this residual case (stub reports reachable, first call
-  fails; revision 0 → 1 from the checkpoint).
-- **Scene/project delete during an active run rejected (was
-  unguarded, quiet-abort only):** `SceneDomainService.delete` now runs
-  the same `checkHumanMutationAllowed` guard as human mutations, and
-  `ProjectService.delete` (new deps: `SceneRepository` +
-  `ActiveAgentRunChecker`) checks every scene of the project — either
-  returns 409 `ACTIVE_AGENT_RUN` naming the blocking run and scene.
-  Cancel the run first, then delete. Covered by
-  `AgentRunConcurrencyTest` (delete scene → 409, then 204 after the
-  run is terminal; same for project delete). The `RunGoneException`
-  quiet-abort path is kept as the backstop for a run created in the
-  tiny check-then-delete window.
-- **`save_scene` description not persisted — DOCUMENTED ONLY, no
-  change:** confirmed `docs/mcp-tools.md` §8 already states the
-  description is validated/returned/logged but not persisted because
-  `scene_versions` has no description column by design. No schema
-  change, per the audit brief.
-- **Verification hazard found (environmental, not code):** the first
-  full-suite run on this branch reported 91 run / 0 failures / 6
-  errors — all `SceneVersionAndGuardTest` context-load failures with
-  `FATAL: remaining connection slots are reserved` from Postgres
-  (`max_connections` 100). A parallel worker's surefire JVM
-  (`scenemind-ai-templates/backend`, started 10:17) was running its
-  own suite against the same Postgres at the same time; combined
-  Hikari pools exhausted the slots. Re-ran after that JVM exited
-  (1 connection left): **91/91, BUILD SUCCESS**. Lesson for parallel
-  workers sharing one Postgres: stagger full-suite runs, or the
-  context that loads last fails on connections, not on code.
+### A-vs-B research evaluation harness (`benchmarks/`, `docs/research-evaluation.md`)
 
-### Remaining known limitations (after this audit)
+- `benchmarks/run_evaluation.py` (stdlib-only Python 3): compares
+  **A — direct LLM scene JSON** (one Ollama chat call emitting a full
+  scene document, PUT + scored by the backend's own `validate_layout`)
+  against **B — MCP agentic** (the Day 3 orchestrator via
+  `POST .../agent-runs`, metrics from the run row, tool calls, persisted
+  scene, final validation). Same model (default `qwen2.5:7b`), same live
+  catalog, same constraints (meters/radians, room bounds, revision
+  discipline). The 5 Day 3 prompts are the prompt set
+  (`benchmarks/prompts.json`); p3/p5 edit the p1 living room, p4 starts
+  from a deliberately colliding scene. Metrics per prompt per approach:
+  created objects, invalid asset refs, collisions, boundary violations,
+  unsupported placements, warnings, success (1 only if finished AND
+  final validation VALID), duration, tool calls, corrections.
+  Fixed 17-column CSV + JSON under `benchmarks/results/`.
+- Modes: `dry-run` (no network, canned fixtures), `stub` (deterministic
+  scripted stand-in for the model; B replays the orchestrator's MCP tool
+  sequence over the real `/mcp` endpoint), `live` (real Ollama +
+  backend). **Live execution is PENDING** — Ollama is absent in this VM,
+  so `live` preflights Ollama and, when unreachable, writes all rows
+  `PENDING` with the reason and exits 2; no numbers are fabricated.
+  Verified: `live` with Ollama down → exit 2, 2 PENDING rows for p1.
+- **Stub verified against the live backend** (2026-11-30): 10/10 rows
+  `COMPLETED`, final validation `VALID` on all 10, 0 collisions / 0
+  boundary violations / 0 invalid asset refs; stub-A 504–1,198 ms per
+  prompt, stub-B 788–2,627 ms with 5–13 tool calls. Results:
+  `benchmarks/results/eval-stub-verify.csv` (+ `.json`). These are
+  harness smoke-test numbers (`model="stub (no live model)"`), not
+  model results — the stub scenes are valid by construction.
+- The stub run caught and fixed three real harness bugs (not app bugs):
+  full-document PUT lives on the project-scoped route
+  (`/api/v1/projects/{id}/scenes/{id}` — PUT on `/api/v1/scenes/{id}`
+  is a 500 "method not supported"); the MCP `notifications/initialized`
+  must be sent with NO id (with an id the server 400s); `/mcp`
+  `tools/call` returns SSE (`text/event-stream`, one `data:` line, stream
+  left open) — the harness now reads the first `data:` frame and closes
+  the connection instead of reading to EOF. Also found while debugging:
+  `GET /api/v1/scenes/{id}` returns a wrapper (`state` holds the
+  document) and the scene JSON Schema requires `sceneId` + `units`
+  (the harness injects both on PUT).
 
-- Single-instance guards: the second-run 409 and the delete 409 are
-  airtight on one backend (per-scene lock + committed-row check) but
-  best-effort across two backend instances — no DB-level guard (a
-  partial unique index on `agent_runs` for active statuses would close
-  it). The deployment runs a single backend. Documented in
-  `docs/agent-runs.md`.
-- Pre-run probe gap (above): Ollama failing between probe and first
-  model call, or a missing model, still bumps the revision via the
-  checkpoint.
-- Probe log noise in this VM: the sandbox answers the probe's GET to
-  `localhost:11434` with a malformed chunked response, so the JDK
-  HttpClient prints an `IOException: chunked transfer encoding …
-  EOF reached while reading` stack trace to stderr once per
-  Ollama-down run start. Harmless (caught, run still fails cleanly
-  with the clear error) — not an app failure.
+### Performance observations (measured 2026-11-30 on this VM — not Sai's Mac)
+
+Hardware: 4 vCPU (1.5 shared), ~8 GB RAM VM; Postgres/Redis local on
+`::1`; backend `./mvnw spring-boot:run`. These numbers describe this VM
+only — headless SwiftShader rendering is not representative of the Mac,
+and no render-load measurement was taken this session (see below).
+
+- **Backend full suite: 86/86, 0 failures, wall 124,098 ms (~2m 04s)**
+  (`./mvnw test`, this branch).
+- **Frontend suite: 135/135, 14 files, wall 35,316 ms** (vitest, this
+  branch, `node_modules` symlinked from the main workdir — the worktree
+  has no `node_modules` of its own, it is untracked).
+- **Frontend production build: exit 0, wall 92,127 ms** (bundle
+  generation 71.96 s), **no budget warnings**. Initial total 440.83 kB
+  raw / 110.07 kB transferred; lazy editor chunk (Three.js) 736.50 kB
+  raw / 152.63 kB; main 349.79 kB / 93.09 kB; styles 56.45 kB / 5.64 kB.
+- **Scene save latency, live backend** (10-object living room, 5/3
+  samples each, this VM): full-document PUT median **97 ms**
+  [70, 80, 97, 116, 190]; object PATCH median **97 ms**
+  [95, 96, 97, 140, 196]; POST validate median **202 ms**
+  [115, 202, 289]; POST create-room median **218 ms** [191, 218, 299].
+  (Side observation: moving the sofa into the coffee table mid-script
+  correctly produced `INVALID` with a 0.450 m collision + suggestion —
+  the validator caught the script's own bad move.)
+- **Rendering — verified in code, not re-measured live:** `RenderingService`
+  disposes correctly on delete — `removeObject()` traverses the object
+  (Mesh or asset Group) and calls `geometry.dispose()` +
+  `material.dispose()` per mesh, and `dispose()` removes every object
+  that way plus disposes gizmo/orbit/renderer and the selection box;
+  `loadScene()` removes (and therefore disposes) all objects before
+  rebuilding. **No geometry/material reuse:** every `addObject` builds
+  fresh geometries/materials (`createGeometry` per primitive,
+  `buildAssetGroup` per asset — a second sofa allocates a second set of
+  geometries); `updateObject` reuses the existing mesh/material in place
+  (mutates color/metalness/roughness, never reallocates). Reuse was NOT
+  added: sharing geometries across objects would make per-object dispose
+  unsafe, and the leak it would fix is unmeasured — object counts here
+  are small (see below). Trivial gap fixed: `removeObject` now also
+  deletes the mesh's entry from `originalEmissive` (uuid-keyed highlight
+  map), which previously kept one entry per removed object forever.
+  Incremental updates hold: `syncScene()` keeps a per-object JSON
+  signature and only calls `updateObject()` for changed objects; the
+  realtime service applies remote events incrementally at revision
+  local+1 and never rebuilds the scene per event.
+- **Object counts:** the viewport was verified live in Days 2–4 at 7
+  (demo scene) to ~10 objects (furnished 6×5 room, VALID); no stress
+  test beyond that was run this session, and no FPS/frame-time numbers
+  were taken — headless SwiftShader timings would not represent the Mac
+  anyway. A render-load check (e.g. 30/50/100 objects, frame time in a
+  real browser on the Mac) is a remaining gap, not a claim.
+- **Persist-on-meaningful-edits — verified in code** (live drag evidence
+  is Day 2's: 1 PATCH per whole drag): `onTransform` (gizmo
+  `objectChange`, i.e. every mousemove) only applies the transform
+  locally via `state.applyTransform`; `onTransformEnd` (gizmo
+  `dragging-changed` → false, i.e. mouse-up) calls
+  `sync.persistTransform` once through the serial mutation queue
+  (one PATCH with the current `expectedRevision`); a drag ending after
+  an agent run starts is deliberately left locally dirty, not persisted.
+  No per-mousemove persists exist on any path (properties-panel
+  color/sliders preview locally on `input`, persist on `change`; the
+  panel skips persists when the value is unchanged).
+
+### Test-gap coverage (this worker)
+
+- **Closed — WS reconnection recovery** (`realtime.service.spec.ts`,
+  +2 tests, frontend 133 → 135): the suite already covered reconnect
+  *configuration* (exponential backoff 1 s → 30 s cap, 10 s heartbeats,
+  JWT CONNECT header, real-STOMP CONNECT/subscribe/MESSAGE) and the
+  *state* on close (`reconnecting`), but never a reconnect itself. New:
+  close → reconnect → all 3 topics re-subscribed and an
+  `OBJECT_UPDATED` at local+1 applies incrementally with no REST reload;
+  an `eventId` seen before the disconnect is still deduped after the
+  reconnect (no double-apply).
+- **Audited, no gap:** backend scene creation/mutation/revision-conflict
+  coverage is already complete — create/get/save rev 0→1 + version rows,
+  stale 409 (service + HTTP, structured with `currentRevision`), invalid
+  400s, full object lifecycle, concurrent same-revision mutations →
+  exactly one success + one 409 (never 500). No new backend tests added;
+  nothing duplicated.
+- **Remaining gaps (not faked):** render-load stress (object counts /
+  frame time beyond ~10 objects, real browser on the Mac); disposal of
+  removed objects has no unit test (needs WebGL — the rendering spec
+  only covers static geometry math); live-model behaviour of all 5
+  prompts (Ollama absent — see above). Concurrent-run rejection,
+  pre-run checkpoint, templates/import, undo/redo/export UI belong to
+  other Day 5 workers and were not touched.
 
 ## Day 1 — Foundation + interactive 3D editor (verified 2026-11-30 ~01:10 EST)
 
@@ -862,10 +1027,10 @@ Studio Scene untouched at rev 0, 7 objects throughout):
 
 ## Tests
 
-Backend `cd backend && ./mvnw test` — **Tests run: 91, Failures: 0,
-Errors: 0, Skipped: 0. BUILD SUCCESS.** (86 at Day 4 + 4 concurrency
-+ 1 Ollama-down revision test, full suite re-run on the final-audit
-branch 2026-11-30.)
+Backend `cd backend && ./mvnw test` — **Tests run: 107, Failures: 0,
+Errors: 0, Skipped: 0. BUILD SUCCESS.** (86 at Day 4 + 21 new:
+7 template factory + 10 import + 4 template API, full suite re-run on
+branch `feature/scene-templates-export` 2026-11-30.)
 
 | Test class | Tests | Covers |
 |---|---|---|
@@ -885,19 +1050,24 @@ branch 2026-11-30.)
 | `McpServerToolsTest` | 13 | All 9 tools over the real protocol: happy paths, stale-revision errors, invalid-argument errors, update preserves unspecified properties, collision detection, cross-owner 404, warm-lighting apply + partial-update preservation |
 | `McpVerificationClientTest` | 1 | 10-step verification sequence over the real protocol |
 | `McpAgentClientTest` | 1 | Agent's genuine MCP client over the real protocol: discover 9 tools, context → search → add → validate → save, persisted scene confirmed via REST; stale revision is a structured outcome |
-| `AgentRunApiTest` | 6 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; Ollama-down run leaves the scene revision unchanged (no pre-run checkpoint); cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
-| `AgentRunConcurrencyTest` | 4 | Second run on a scene with an active run → 409 ACTIVE_AGENT_RUN naming the active run; new run accepted once the previous run is terminal; scene delete and project delete during an active run → 409, succeeding once terminal |
+| `AgentRunApiTest` | 5 | Create → 202 QUEUED → FAILED with the clear Ollama-unavailable error (Ollama down), rows persisted; cross-owner 404; cancel-on-terminal 409; blank prompt 400; scene run list |
 | `AgentRunOrchestratorTest` | 3 | Stubbed LLM, real MCP: stops at max-tool-calls; invalid args + unknown tool recorded not executed (scene untouched); cancel of a RUNNING run keeps the tool calls made so far |
 | `CollisionCorrectionTest` | 1 | Collision-correction round-trip over the real MCP client, no model: two sofas collide (INVALID, 0.850 m) → suggested position → move → VALID, persisted scene confirmed via REST |
+| `SceneTemplatesTest` | 7 | Each template builds and validates VALID through SpatialValidationService; per-template contents (living room sofa/table/TV/2 plants + warm lighting, office 4 desks/4 chairs/bookshelf, bedroom bed/cabinet/lamp/plant); catalog-only assets with exact catalog dimensions, floor-rest heights; unknown slug rejected |
+| `SceneImportApiTest` | 10 | Export → import rev 0→1, re-import rev 1→2 with matching content, 3 version rows; cross-scene import normalizes sceneId/name; bad schema 400, collision 400, unknown asset 400, missing expectedRevision 400, stale 409, cross-owner 404, unknown scene 404, project-scoped mirror |
+| `TemplateApiTest` | 4 | GET /api/v1/templates lists 3 in definition order with slugs/sceneIds; every listed scene opens as a normal scene; empty when unseeded; unauthenticated 403; another user's "Templates" project is not the demo user's |
 
-Frontend `cd frontend && npm test -- --watch=false` — **Tests: 133
+Frontend `cd frontend && npm test -- --watch=false` — **Tests: 135
 passed, 0 failed (14 files).** Build passes (`npm run build`) with no
 budget warnings.
 New in Day 4: realtime service (STOMP connect/subscribe/dedup/
 revision-mismatch reload/incremental apply), scene-sync mutation
 serialization (concurrent transform+duplicate run sequentially,
 save waits behind a queued mutation), panel guard tests, property
-persistence guards.
+persistence guards. New in the research-harness work (Worker D):
+realtime reconnect recovery — re-subscribe on reconnect + incremental
+apply after recovery, and dedupe surviving a disconnect (+2 tests,
+133 → 135).
 
 ## Bugs found and fixed during Day 2 verification
 
@@ -977,19 +1147,20 @@ persistence guards.
   "Day 3"). No live-model round-trip has run here yet — Ollama is
   still absent in this VM, so the model behavior is covered by
   stubbed-LLM tests only and all 5 verification prompts are
-  UNVERIFIED. Assets: no file upload yet. WebSocket: business events
+  UNVERIFIED. The A-vs-B harness for running them is built
+  (`benchmarks/run_evaluation.py`, `docs/research-evaluation.md`) with
+  `live` execution PENDING; `stub` + `dry-run` verified. Assets: no file upload yet. WebSocket: business events
   are live as of Day 4 (see "Day 4"); multi-instance Redis fan-out
   is still unverified.
 - **Day 3 toast nit — FIXED in Day 4:** the panel now toasts "Scene
   updated by the agent." only for COMPLETED / PARTIALLY_COMPLETED.
-- **Concurrent runs on one scene — FIXED in the final audit:**
-  a second run is now rejected with 409 `ACTIVE_AGENT_RUN` (see
-  "Final audit — backend fixes"); the old follow-up note is superseded.
-- **Scene/project delete during an active run — FIXED in the final
-  audit:** delete is now rejected with 409 `ACTIVE_AGENT_RUN` while a
-  run is active (cancel first); the `RunGoneException` quiet abort
-  remains only as the backstop for a run created in the
-  check-then-delete window.
+- **Concurrent runs on one scene are not rejected (Day 4
+  follow-up):** a second run's tool calls bypass the active-run guard
+  (they're agent calls) and are serialized only by the revision guard.
+  Documented in `docs/agent-runs.md` — reject second-run creation
+  with 409.
+- **Scene delete during an active run is not guard-blocked:** the run
+  already aborts quietly via `RunGoneException`.
 - **Undo/Redo UI is not wired yet:** the backend restore endpoint
   exists and undo/redo is feasible on it (see "Day 4"), but the
   editor buttons stay visibly DISABLED until the frontend wires them.
@@ -998,12 +1169,8 @@ persistence guards.
 - **`reloadScene()` on a 409/stale event clears selection and dirty
   state** (established Day 2 pattern, accepted).
 - **Pre-run checkpoints bump the revision even when the run fails
-  immediately — FIXED for the Ollama-down case in the final audit:**
-  a run whose Ollama probe fails now ends FAILED with the revision
-  untouched (fresh scene stays 0). Residual gap: Ollama failing
-  between the probe and the first model call, or a missing model,
-  still bumps the revision via the checkpoint (see "Final audit —
-  backend fixes").
+  immediately:** a fresh scene goes 0→1 on an Ollama-down run.
+  Honest, but worth knowing when reading revisions.
 
 ## Commits (main `b9b8377`, from Day 1 main `63139fe`)
 

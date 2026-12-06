@@ -82,6 +82,15 @@ export interface ServerValidationResult {
   suggestions: ValidationSuggestionDto[];
 }
 
+/** One checkpoint (scene version) as listed by GET .../versions: metadata only. */
+export interface SceneVersionMeta {
+  id: string;
+  sceneId: string;
+  revision: number;
+  objectCount: number;
+  createdAt: string;
+}
+
 function unwrapMutation(body: unknown): ObjectMutationResponse {
   const res = unwrapOne<{ object: SceneObject; revision: number }>(body);
   if (!res || !res.object || typeof res.revision !== 'number') {
@@ -116,6 +125,23 @@ function sceneFromResponse(body: unknown): Scene {
     throw new Error('Unexpected scene response from backend.');
   }
   return res.state as Scene;
+}
+
+/**
+ * Extract the scene document from an import response: a SceneResponse
+ * envelope ({state}) or a bare scene document ({sceneId, objects, ...}).
+ * Throws when neither shape is present.
+ */
+function sceneFromImportResponse(body: unknown): Scene {
+  if (body && typeof body === 'object') {
+    const obj = body as Record<string, unknown>;
+    const state = (obj['data'] as Record<string, unknown> | undefined)?.['state'] ?? obj['state'];
+    if (state && typeof state === 'object') return state as Scene;
+    if (typeof obj['sceneId'] === 'string' && Array.isArray(obj['objects'])) {
+      return body as Scene;
+    }
+  }
+  throw new Error('Unexpected scene-import response from backend.');
 }
 
 function summariesFromResponse(body: unknown): SceneSummary[] {
@@ -282,6 +308,48 @@ export class ApiService {
     return this.http
       .post<unknown>(`/api/v1/scenes/${sceneId}/validate`, {})
       .pipe(map((body) => unwrapOne<ServerValidationResult>(body)), catchError((e) => this.fail(e)));
+  }
+
+  // --- Scene versions (checkpoints) + scene import ---
+
+  /**
+   * GET /api/v1/scenes/:sceneId/versions — checkpoint metadata, newest
+   * first. Plain JSON array (no envelope).
+   */
+  listVersions(sceneId: string): Observable<SceneVersionMeta[]> {
+    return this.http
+      .get<unknown>(`/api/v1/scenes/${sceneId}/versions`)
+      .pipe(map((body) => unwrapList<SceneVersionMeta>(body)), catchError((e) => this.fail(e)));
+  }
+
+  /**
+   * POST /api/v1/scenes/:sceneId/versions/:versionId/restore — restores
+   * that version's state as a NEW revision (history is append-only).
+   * Requires the current expectedRevision; stale → 409, active agent
+   * run → 409. Returns the restored scene (SceneResponse envelope).
+   */
+  restoreVersion(sceneId: string, versionId: string, expectedRevision: number): Observable<Scene> {
+    return this.http
+      .post<unknown>(`/api/v1/scenes/${sceneId}/versions/${versionId}/restore`, { expectedRevision })
+      .pipe(map((body) => sceneFromResponse(body)), catchError((e) => this.fail(e)));
+  }
+
+  /**
+   * POST /api/v1/scenes/:sceneId/import?expectedRevision={n} — replaces
+   * the scene's content with an imported scene document, after the
+   * backend validates it twice (JSON schema first, then spatial).
+   * The body IS the complete scene document, exactly as an export
+   * produces; expectedRevision is a REQUIRED query parameter, never in
+   * the body (the schema forbids extra fields). The document's own
+   * sceneId/name/revision are ignored and forced to the target scene.
+   * Success → 200 SceneResponse (revision +1); schema or spatial
+   * failure → 400 with a message naming the check; stale → 409
+   * STALE_REVISION; active agent run → 409 ACTIVE_AGENT_RUN.
+   */
+  importScene(sceneId: string, document: unknown, expectedRevision: number): Observable<Scene> {
+    return this.http
+      .post<unknown>(`/api/v1/scenes/${sceneId}/import?expectedRevision=${expectedRevision}`, document)
+      .pipe(map((body) => sceneFromImportResponse(body)), catchError((e) => this.fail(e)));
   }
 
   private fail(err: unknown): Observable<never> {

@@ -476,6 +476,10 @@ export class RealtimeService implements OnDestroy {
         this.state.applyServerRevision(revision);
         break;
     }
+    // A remote edit moved the revision: the undo/redo history's
+    // current-version pointer is stale, so re-seed it from the server
+    // (best-effort; the stacks still address real version ids).
+    void this.sync.noteRemoteRevision();
   }
 
   private handleAgentEvent(event: RealtimeEvent): void {
@@ -513,7 +517,11 @@ export class RealtimeService implements OnDestroy {
 
   private async reloadAuthoritative(): Promise<void> {
     try {
-      await this.sync.reloadScene();
+      // Reload + rebuild the undo/redo stacks: the scene changed
+      // outside this client (or a restore landed), so the stacks must
+      // reflect the new history. Our own undo/redo restore suppresses
+      // the reseed once via the sync service (see there).
+      await this.sync.reloadSceneAndReseedHistory();
     } catch {
       this.sync.showToast('A live update arrived, but the latest scene could not be loaded.', 'error');
     }

@@ -50,6 +50,7 @@ function setup() {
   };
   const sync = {
     reloadScene: vi.fn(() => Promise.resolve()),
+    reloadSceneAndReseedHistory: vi.fn(() => Promise.resolve()),
     showToast: vi.fn(),
     getProjectId: vi.fn(() => 'project-1'),
   };
@@ -144,11 +145,11 @@ describe('AiAgentPanelComponent', () => {
     expect(el.textContent).toContain('Built a living room with a sofa, coffee table and TV.');
     expect(el.textContent).toContain('2 tool calls');
     expect(el.textContent).toContain('12.4 s');
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
 
     // A further terminal observation must not reload the scene again.
     component.refreshRun();
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
     fixture.destroy();
   });
 
@@ -204,7 +205,7 @@ describe('AiAgentPanelComponent', () => {
     fixture.detectChanges();
     await Promise.resolve();
     expect(el.textContent).toContain('CANCELLED');
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
     fixture.destroy();
   });
 
@@ -233,7 +234,7 @@ describe('AiAgentPanelComponent', () => {
     component.refreshRun();
     await Promise.resolve();
     await Promise.resolve();
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
     expect(sync.showToast).toHaveBeenCalledWith('Scene updated by the agent.');
     fixture.destroy();
   });
@@ -256,7 +257,7 @@ describe('AiAgentPanelComponent', () => {
     component.refreshRun();
     await Promise.resolve();
     await Promise.resolve();
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
     expect(sync.showToast).not.toHaveBeenCalledWith('Scene updated by the agent.');
     expect(sync.showToast).not.toHaveBeenCalled();
     fixture.destroy();
@@ -290,7 +291,7 @@ describe('AiAgentPanelComponent', () => {
     await Promise.resolve();
     expect(agent.getRun).toHaveBeenCalledWith('run-1');
     expect(component.run()?.status).toBe('COMPLETED');
-    expect(sync.reloadScene).toHaveBeenCalledTimes(1);
+    expect(sync.reloadSceneAndReseedHistory).toHaveBeenCalledTimes(1);
     expect(sync.showToast).toHaveBeenCalledWith('Scene updated by the agent.');
     fixture.destroy();
   });
