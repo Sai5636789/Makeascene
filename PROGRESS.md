@@ -1386,3 +1386,24 @@ Day 2 branches (all merged with merge commits, no fake history):
 - `feature/asset-spawn-placement` — `15d7f4e` asset-library: spawn new
   assets at a free grid position instead of overlapping furniture;
   `351d305` docs: record the asset spawn-placement fix in PROGRESS.md.
+
+## Upgrade slice — CV tracking module + collision Web Worker (Dec 22, 2026)
+
+- **`cv-tracking/` Python module** (pure Python, zero required deps):
+  constant-velocity Kalman filter, range/bearing EKF, Hungarian
+  assignment, multi-object tracker with gating/coasting, simplified
+  single-threshold HOTA/IDF1 evaluation (labeled simplified — not
+  official benchmark scores), optional OpenCV contour-centroid bridge
+  with a pure-Python mask fallback. No ROS, no camera/hardware layer.
+- **Collision Web Worker:** all-pairs AABB scan extracted to the pure
+  `core/utils/collision-scan.ts`, run off-thread via
+  `core/workers/collision.worker.ts` + `CollisionWorkerService`
+  (main-thread fallback with identical results when Workers are
+  unavailable or error).
+- **Verification (build VM):** Python unit tests 16/16
+  (`python3 -m unittest discover -s cv-tracking/tests`). Frontend build
+  passes and emits the `collision-worker` chunk; Vitest 164/164
+  (including 4 new collision-scan tests). OpenCV is not installed in
+  this VM, so only its absence/fallback path is exercised here.
+  **Not verified here:** in-browser worker runtime behaviour and
+  `docker compose up` — developer machine.
